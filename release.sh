@@ -28,11 +28,21 @@ RELEASE=1 ./build.sh
 apk="NJKYS-$version-$code.apk"
 cp build/CourseTable.apk "build/$apk"
 (cd build && shasum -a 256 "$apk" > SHA256SUMS)
+python3 - "$repo" "$tag" "$apk" <<'PYTHON'
+import json, sys
+from pathlib import Path
+repo, tag, name = sys.argv[1:]
+url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+data = dict(tag_name=tag, draft=False, prerelease=False,
+            body=Path("release-notes.txt").read_text(encoding="utf-8").strip(),
+            assets=[dict(name=name, browser_download_url=url)])
+Path("build/update.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+PYTHON
 git push origin main
 if ! git show-ref --verify --quiet "refs/tags/$tag"; then
   git tag "$tag"
 fi
 test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
 git push origin "refs/tags/$tag"
-gh release create "$tag" -R "$repo" "build/$apk" build/SHA256SUMS \
+gh release create "$tag" -R "$repo" "build/$apk" build/SHA256SUMS build/update.json \
   --title "南理课研所 $tag" --notes-file release-notes.txt --verify-tag --latest

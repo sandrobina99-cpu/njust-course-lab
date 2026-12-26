@@ -15,5 +15,6 @@ if [ ! -f "$jar" ]; then
   mv "$work/json.jar" "$jar"
 fi
 echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $jar" | shasum -a 256 -c -
-javac -encoding UTF-8 -cp "$jar" -d "$work" app/java/com/sol/coursetable/ReleaseInfo.java tests/ReleaseInfoTest.java
+javac -encoding UTF-8 -cp "$jar" -d "$work" app/java/com/sol/coursetable/ReleaseInfo.java app/java/com/sol/coursetable/UpdateClient.java tests/ReleaseInfoTest.java tests/UpdateClientTest.java
 java -cp "$work:$jar" com.sol.coursetable.ReleaseInfoTest
+java -cp "$work:$jar" com.sol.coursetable.UpdateClientTest

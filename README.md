@@ -191,4 +191,4 @@ Linux aarch64 还需要 `qemu-user-static` 和 x86_64 glibc。
 - `./tests/check-update.sh` 用 JVM 对版本信息解析器运行测试。首次下载的 org.json 测试依赖会校验 SHA-256。
 - 维护者在本机保管 `.local/release.p12` 和 `.local/release.pass`。请勿提交这些文件。
 - 发布前递增 `app/AndroidManifest.xml` 中的三段式版本名和 versionCode，修改 `release-notes.txt`，并在 main 分支提交改动。
-- 在已登录 GitHub CLI 的签名机执行 `./release.sh`。脚本校验仓库、工作区、版本、测试和签名，推送源码与标签，自动创建同一仓库的 GitHub Release，上传 `NJKYS-版本名-版本号.apk` 和 `SHA256SUMS`。更新检查依赖该命名格式。
+- 在已安装 Python 3 并登录 GitHub CLI 的签名机执行 `./release.sh`。脚本校验仓库、工作区、版本、测试和签名，推送源码与标签，自动创建同一仓库的 GitHub Release，上传 `NJKYS-版本名-版本号.apk` 、`SHA256SUMS` 和 `update.json`。自 2.1.1 起优先读取发布附件中的更新清单，失败时再查询 GitHub API。更新检查依赖该命名格式。
