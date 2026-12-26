@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -x "${JAVA_HOME:-}/bin/javac" ]; then
+  export PATH="$JAVA_HOME/bin:$PATH"
+elif [ -x /opt/homebrew/opt/openjdk@21/bin/javac ]; then
+  export PATH="/opt/homebrew/opt/openjdk@21/bin:$PATH"
+fi
+jar=.local/json-20240303.jar
+mkdir -p .local
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+if [ ! -f "$jar" ]; then
+  curl -fsSL --max-time 45 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$work/json.jar"
+  mv "$work/json.jar" "$jar"
+fi
+echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $jar" | shasum -a 256 -c -
+javac -encoding UTF-8 -cp "$jar" -d "$work" app/java/com/sol/coursetable/ReleaseInfo.java tests/ReleaseInfoTest.java
+java -cp "$work:$jar" com.sol.coursetable.ReleaseInfoTest
