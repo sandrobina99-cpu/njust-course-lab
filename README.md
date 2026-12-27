@@ -7,8 +7,9 @@
 **[下载最新 APK](https://github.com/sandrobina99-cpu/njust-course-lab/releases/latest)** · [更新记录](https://github.com/sandrobina99-cpu/njust-course-lab/releases) · Android 8.0 及以上
 
 <p align="center">
-  <img src="docs/week.png" width="38%" alt="一周课表，使用虚构示例课程">
-  <img src="docs/settings.png" width="38%" alt="学校同步、课表设置和检查更新">
+  <img src="docs/week.png" width="31%" alt="一周课表，使用虚构示例课程">
+  <img src="docs/agenda.png" width="31%" alt="概览和下一节课">
+  <img src="docs/settings.png" width="31%" alt="学校同步、课表设置和检查更新">
 </p>
 
 ## 安装和更新
@@ -19,6 +20,10 @@
 
 ## 界面和功能
 
+<p align="center"><img src="docs/navigation.gif" width="430" alt="底栏吸附动画逐帧渲染"></p>
+
+- 轻点或左右拖动底栏切换页面，松手后水滴会吸附到最近一项。关闭系统动画时直接落位。
+- 卡片、课表和底栏共用本地生成的壁纸柔焦图，保留背景颜色。切换页面时无需截图，也不会采集网页或课表内容。
 - 默认背景采用蓝紫色渐变。可在「设置 → 课表背景」调整不透明度，已选照片会继续保留。课程色彩按原色相提亮，不更改课表 JSON 中的颜色。
 
 - 课表按可用高度分配 13 节。网格低于 368 dp 时保留纵向滚动，每行至少 25 dp。正常尺寸无需下滑，筛选也不额外占行。
@@ -139,6 +144,9 @@ app/
     UpdateClient.java       手动获取最新稳定版
     ReleaseInfo.java        校验版本号和下载链接
     LocalPassword.java      本机登录密码加密
+    GlassBackdrop.java      壁纸的低分辨率柔焦缓存和局部采样
+    GlassSurface.java       玻璃材质与圆角高光
+    LiquidNav.java          底部导航、横向手势和吸附动画
     MainActivity.java       页面、设置、背景裁剪、导入导出、AI 设置、搜索、课程详情
     TimetableGrid.java      自绘课表网格（滚动 / 跟手换周 / 重叠并排 / 时间线 / 高亮）
     CropView.java           背景裁剪视图（缩放、拖动、取景）

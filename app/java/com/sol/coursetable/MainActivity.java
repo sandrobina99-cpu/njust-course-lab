@@ -75,16 +75,18 @@ public class MainActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
     private static final int C_TEXT = 0xFFFFFFFF;
-    private static final int C_SUB = 0xFFDFEAFF;
-    private static final int C_ACCENT = 0xFF71EAFF;
-    private static final int C_DIM = 0xFFB5C7F4;
+    private static final int C_SUB = 0xFFE9F2FF;
+    private static final int C_ACCENT = 0xFFB3F7FF;
+    private static final int C_DIM = 0xFFE0EBFF;
 
     private Prefs prefs;
     private ImageView bgView;
     private View photoShade;
     private LinearLayout content;
     private FrameLayout pageHost;
-    private LinearLayout pageTable, pageApps, pageProfile, nav;
+    private LinearLayout pageTable, pageApps, pageProfile;
+    private LiquidNav nav;
+    private GlassBackdrop glass;
     private LinearLayout appsList, profileList;
     private TimetableGrid grid;
     private TextView titleView, weekView, weekBadge, filterChip;
@@ -315,10 +317,11 @@ public class MainActivity extends Activity {
 
         bgView = new ImageView(this);
         bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        glass = new GlassBackdrop(bgView);
         root.addView(bgView, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         photoShade = new View(this);
-        photoShade.setBackgroundColor(0x77070D26);
+        photoShade.setBackgroundColor(0xA6070D26);
         root.addView(photoShade, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         content = new LinearLayout(this);
@@ -336,9 +339,10 @@ public class MainActivity extends Activity {
         pageHost.addView(pageProfile, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         nav = buildNav();
-        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, dp(50));
-        np.topMargin = dp(5);
-        np.bottomMargin = dp(5);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, dp(56));
+        np.leftMargin = np.rightMargin = dp(10);
+        np.topMargin = dp(8);
+        np.bottomMargin = dp(7);
         content.addView(nav, np);
 
         setContentView(root);
@@ -372,9 +376,10 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
-        col.addView(buildHeaderCard(), new LinearLayout.LayoutParams(MATCH, dp(60)));
+        col.addView(buildHeaderCard(), new LinearLayout.LayoutParams(MATCH, dp(55)));
 
         grid = new TimetableGrid(this);
+        grid.setBackground(glass.surface(grid, GlassSurface.TABLE, 19));
         grid.setListener(new TimetableGrid.Listener() {
             @Override
             public void onCourseClick(Course course) {
@@ -443,8 +448,10 @@ public class MainActivity extends Activity {
         ImageView search = new ImageView(this);
         search.setImageResource(R.drawable.ic_search);
         search.setContentDescription("搜索课程");
-        search.setBackground(ripple(24));
-        search.setPadding(dp(12), dp(12), dp(12), dp(12));
+        search.setForeground(ripple(24));
+        search.setBackground(new android.graphics.drawable.InsetDrawable(
+                glass.surface(search, GlassSurface.CARD, 20), dp(5)));
+        search.setPadding(dp(13), dp(13), dp(13), dp(13));
         search.setOnClickListener(v -> showSearchDialog());
         card.addView(search, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return card;
@@ -503,10 +510,7 @@ public class MainActivity extends Activity {
 
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF182653);
-        bg.setCornerRadii(new float[]{dp(26), dp(26), dp(26), dp(26), 0, 0, 0, 0});
-        sheet.setBackground(bg);
+        sheet.setBackground(getDrawable(R.drawable.dialog_bg));
         sheet.setPadding(dp(20), dp(12), dp(20), dp(18));
 
         View handle = new View(this);
@@ -570,6 +574,7 @@ public class MainActivity extends Activity {
         close.setOnClickListener(v -> dlg.dismiss());
 
         ScrollView detail = new ScrollView(this);
+        detail.setPadding(dp(8), 0, dp(8), dp(8));
         detail.addView(sheet, new FrameLayout.LayoutParams(MATCH, WRAP));
         dlg.setContentView(detail);
         dlg.setCanceledOnTouchOutside(true);
@@ -787,6 +792,8 @@ public class MainActivity extends Activity {
     private LinearLayout buildAppsPage() {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOnScrollChangeListener((v, x, y, oldX, oldY) -> GlassBackdrop.repaint(v));
         sv.setClipToPadding(false);
         appsList = new LinearLayout(this);
         appsList.setOrientation(LinearLayout.VERTICAL);
@@ -845,8 +852,17 @@ public class MainActivity extends Activity {
         statRow.addView(statBlock(String.valueOf(names.size()), "门课程"), new LinearLayout.LayoutParams(0, WRAP, 1f));
         statRow.addView(statBlock(String.valueOf(prefs.totalWeeks()), "教学周"), new LinearLayout.LayoutParams(0, WRAP, 1f));
         statCard.addView(statRow);
-        appsList.addView(examCard(), cardLp());
-        appsList.addView(gradeCard(), cardLp());
+        if (exams.isEmpty() && grades.isEmpty()) {
+            LinearLayout pair = new LinearLayout(this);
+            LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, MATCH, 1f);
+            left.rightMargin = dp(10);
+            pair.addView(examCard(), left);
+            pair.addView(gradeCard(), new LinearLayout.LayoutParams(0, MATCH, 1f));
+            appsList.addView(pair, cardLp());
+        } else {
+            appsList.addView(examCard(), cardLp());
+            appsList.addView(gradeCard(), cardLp());
+        }
         appsList.addView(statCard, cardLp());
     }
 
@@ -874,8 +890,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        LinearLayout card = card();
-        card.setBackground(featureSurface());
+        LinearLayout card = glassCard(GlassSurface.FEATURE);
         card.addView(cardHeader("下一节课"));
 
         if (next == null) {
@@ -890,6 +905,7 @@ public class MainActivity extends Activity {
 
         TextView name = new TextView(this);
         final Course upcoming = next;
+        card.setForeground(ripple(22));
         card.setOnClickListener(v -> showCourse(upcoming));
         name.setText(next.name);
         name.setTextSize(21f);
@@ -913,9 +929,12 @@ public class MainActivity extends Activity {
         TextView countdown = new TextView(this);
         countdown.setText(countdownText(Duration.between(now, nextStart).toMinutes()));
         countdown.setTextSize(13f);
-        countdown.setTextColor(C_ACCENT);
-        countdown.setPadding(dp(16), dp(8), dp(16), dp(18));
-        card.addView(countdown);
+        countdown.setTextColor(C_TEXT);
+        countdown.setBackground(new GlassSurface(dpf(1), GlassSurface.NAV, 16));
+        countdown.setPadding(dp(11), dp(5), dp(11), dp(5));
+        LinearLayout.LayoutParams when = new LinearLayout.LayoutParams(WRAP, WRAP);
+        when.setMargins(dp(15), dp(12), dp(15), dp(16));
+        card.addView(countdown, when);
 
         return card;
     }
@@ -1283,6 +1302,8 @@ public class MainActivity extends Activity {
     private LinearLayout buildProfilePage() {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOnScrollChangeListener((v, x, y, oldX, oldY) -> GlassBackdrop.repaint(v));
         sv.setClipToPadding(false);
         profileList = new LinearLayout(this);
         profileList.setOrientation(LinearLayout.VERTICAL);
@@ -1298,15 +1319,28 @@ public class MainActivity extends Activity {
         profileList.removeAllViews();
         profileList.addView(pageTitle("设置"));
 
-        LinearLayout sync = card();
-        sync.setBackground(featureSurface());
-        sync.setForeground(ripple(18));
+        LinearLayout sync = glassCard(GlassSurface.FEATURE);
+        sync.setForeground(ripple(22));
         sync.setOnClickListener(v -> showNjustSync(false));
-        TextView action = pageTitle("同步研究生系统   ›");
+        sync.setOrientation(LinearLayout.HORIZONTAL);
+        sync.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout prompt = new LinearLayout(this);
+        prompt.setOrientation(LinearLayout.VERTICAL);
+        TextView action = pageTitle("同步研究生系统");
         action.setTextSize(17);
-        action.setPadding(dp(16), dp(16), dp(16), dp(1));
-        sync.addView(action);
-        sync.addView(emptyLine("自动读取课表、考试安排和成绩"));
+        action.setPadding(dp(17), dp(17), dp(4), dp(1));
+        prompt.addView(action);
+        TextView caption = emptyLine("自动读取课表、考试安排和成绩");
+        caption.setPadding(dp(17), dp(4), 0, dp(17));
+        prompt.addView(caption);
+        sync.addView(prompt, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        ImageView refresh = new ImageView(this);
+        refresh.setImageResource(R.drawable.ic_sync);
+        refresh.setBackground(new GlassSurface(dpf(1), GlassSurface.NAV, 22));
+        refresh.setPadding(dp(9), dp(9), dp(9), dp(9));
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        refreshLp.rightMargin = dp(16);
+        sync.addView(refresh, refreshLp);
         profileList.addView(sync, cardLp());
 
         LinearLayout settings = card();
@@ -1350,7 +1384,13 @@ public class MainActivity extends Activity {
         info.addView(version);
         about.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1f));
         updateAction = textButton(checkingUpdate ? "检查中…" : "检查更新", true);
+        updateAction.setTextSize(13);
+        updateAction.setTextColor(C_TEXT);
         updateAction.setMinHeight(dp(48));
+        updateAction.setForeground(ripple(24));
+        updateAction.setBackground(new android.graphics.drawable.InsetDrawable(
+                glass.surface(updateAction, GlassSurface.CARD, 20), 0, dp(5), 0, dp(5)));
+        updateAction.setPadding(dp(16), 0, dp(16), 0);
         updateAction.setGravity(Gravity.CENTER);
         updateAction.setEnabled(!checkingUpdate);
         updateAction.setOnClickListener(v -> checkForUpdates());
@@ -1570,6 +1610,7 @@ public class MainActivity extends Activity {
                 value.setText(progress + "%");
                 prefs.setBgAlpha(progress);
                 bgView.setAlpha(progress / 100f);
+                GlassBackdrop.repaint(content);
             }
 
             @Override
@@ -1601,6 +1642,9 @@ public class MainActivity extends Activity {
         row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
 
         Switch sw = new Switch(this);
+        sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        sw.setTrackTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}}, new int[]{0xFF22CFAD, 0x60CEDAFF}));
         sw.setChecked(checked);
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
             listener.onToggle(isChecked);
@@ -2592,6 +2636,7 @@ public class MainActivity extends Activity {
         }
         photoShade.setVisibility(View.VISIBLE);
         bgView.setImageBitmap(bgSource);
+        glass.changed(content);
         applyBlur();
         bgView.setAlpha(Math.max(0.05f, prefs.bgAlpha() / 100f));
     }
@@ -2602,6 +2647,7 @@ public class MainActivity extends Activity {
         bgView.setScaleY(1f);
         photoShade.setVisibility(View.GONE);
         bgView.setImageDrawable(new AuroraBackground());
+        glass.changed(content);
         bgView.setAlpha(Math.max(0.05f, prefs.bgAlpha() / 100f));
     }
 
@@ -2636,10 +2682,12 @@ public class MainActivity extends Activity {
                 bgView.setScaleY(1f);
             }
         } else if (on) {
+            glass.changed(content);
             bgView.setImageBitmap(blurFallback(bgSource, prefs.blurAmount()));
             bgView.setScaleX(1.03f);
             bgView.setScaleY(1.03f);
         } else {
+            glass.changed(content);
             bgView.setImageBitmap(bgSource);
             bgView.setScaleX(1f);
             bgView.setScaleY(1f);
@@ -2890,10 +2938,12 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ 底部导航
 
-    private LinearLayout buildNav() {
-        LinearLayout bar = new LinearLayout(this);
+    private LiquidNav buildNav() {
+        LiquidNav bar = new LiquidNav(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackground(surface(0xC31B3172, 0xD619194D, 25));
+        bar.setBackground(glass.surface(bar, GlassSurface.NAV, 28));
+        bar.setOnDragSelect(this::selectPage);
+        bar.setElevation(dpf(4));
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
         addNavItem(bar, 0, R.drawable.ic_apps, "概览");
         addNavItem(bar, 1, R.drawable.ic_grid, "课表");
@@ -2905,7 +2955,8 @@ public class MainActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.HORIZONTAL);
         item.setGravity(Gravity.CENTER);
-        item.setForeground(ripple(22));
+        item.setContentDescription(label);
+        item.setFocusable(true);
         item.setOnClickListener(v -> selectPage(index));
         bar.addView(item, new LinearLayout.LayoutParams(0, MATCH, 1f));
 
@@ -2915,6 +2966,7 @@ public class MainActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText(label);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tv.setTextSize(13f);
         tv.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -2926,7 +2978,10 @@ public class MainActivity extends Activity {
     }
 
     private void selectPage(int index) {
+        int previous = page;
         boolean changed = index != page;
+        if (!changed && nav.getChildAt(index).isSelected()) return;
+        nav.select(index, changed);
         page = index;
         appsList.removeCallbacks(refreshAgenda);
         if (index == 0) refreshAgenda.run();
@@ -2938,19 +2993,28 @@ public class MainActivity extends Activity {
             pane.animate().cancel();
             pane.setVisibility(active ? View.VISIBLE : View.GONE);
             pane.setAlpha(1f);
-            pane.setTranslationY(0);
+            pane.setTranslationX(0);
             if (active && changed && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                pane.setAlpha(0.55f);
-                pane.setTranslationY(dp(7));
-                pane.animate().alpha(1f).translationY(0).setDuration(170)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                pane.setAlpha(.68f);
+                pane.setTranslationX(dp(12) * Integer.signum(index - previous));
+                pane.animate().alpha(1f).translationX(0).setDuration(240)
+                        .setInterpolator(new android.view.animation.PathInterpolator(.2f, .72f, .22f, 1f))
+                        .withEndAction(() -> GlassBackdrop.repaint(pane)).start();
             }
-            int color = active ? 0xFF091F49 : C_SUB;
+            int color = active ? Color.WHITE : 0xFFE2ECFF;
             navIcons[i].setColorFilter(color);
             navLabels[i].setTextColor(color);
             View tab = nav.getChildAt(i);
             tab.setSelected(active);
-            tab.setBackground(active ? surface(0xFFABF5FF, 0xFF62CEFF, 22) : null);
+            tab.animate().cancel();
+            float scale = active ? 1.05f : 1f;
+            if (changed && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                tab.animate().scaleX(scale).scaleY(scale).setDuration(240)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.3f)).start();
+            } else {
+                tab.setScaleX(scale);
+                tab.setScaleY(scale);
+            }
         }
     }
 
@@ -2978,16 +3042,15 @@ public class MainActivity extends Activity {
         return drawable;
     }
 
-    private GradientDrawable featureSurface() {
-        GradientDrawable bg = surface(0xFF1148AC, 0xFF6335CB, 18);
-        bg.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-        return bg;
+    private LinearLayout card() {
+        return glassCard(GlassSurface.CARD);
     }
 
-    private LinearLayout card() {
+    private LinearLayout glassCard(int kind) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(surface(0xC11C3269, 0xC6151B49, 18));
+        c.setBackground(glass.surface(c, kind, 22));
+        c.setClipToOutline(true);
         return c;
     }
 

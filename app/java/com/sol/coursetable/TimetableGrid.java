@@ -73,13 +73,12 @@ public class TimetableGrid extends View {
     private static final String[] DAY_NAMES = {"一", "二", "三", "四", "五", "六", "日"};
     private static final int PERIODS = 13;
 
-    private static final int PANEL = 0x63070E38;
-    private static final int HEADER_BG = 0x63273884;
-    private static final int LINE = 0x20DAE6FF;
+    private static final int HEADER_BG = 0x14D3EBFF;
+    private static final int LINE = 0x26DCEEFF;
     private static final int TEXT_MAIN = 0xFFFFFFFF;
-    private static final int TEXT_DIM = 0xFFCFDFFF;
-    private static final int TODAY_TINT = 0x206AB8FF;
-    private static final int TODAY_PILL = 0x675589FF;
+    private static final int TEXT_DIM = 0xFFE3EDFF;
+    private static final int TODAY_TINT = 0x166BE7FF;
+    private static final int TODAY_PILL = 0x774378E1;
     private static final int NOW_LINE = 0xFFFF7667;
 
     private static final float NAME_SIZE_DP = 11.5f;
@@ -270,12 +269,10 @@ public class TimetableGrid extends View {
 
         tmp.set(0, 0, w, h);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(PANEL);
-        canvas.drawRoundRect(tmp, dp * 15f, dp * 15f, fill);
 
         canvas.save();
         clip.reset();
-        clip.addRoundRect(tmp, dp * 15f, dp * 15f, Path.Direction.CW);
+        clip.addRoundRect(tmp, dp * 19f, dp * 19f, Path.Direction.CW);
         canvas.clipPath(clip);
 
         drawWeekLayer(canvas, week, offsetX, w, h);
@@ -376,7 +373,7 @@ public class TimetableGrid extends View {
 
             if (isToday) {
                 tmp.set(cx - colW * 0.39f, dp * 3f, cx + colW * 0.39f, headerH - dp * 3f);
-                fill.setColor(0xFF72F1FF);
+                fill.setColor(0xC3DEFFFF);
                 canvas.drawRoundRect(tmp, dp * 11f, dp * 11f, fill);
             }
 
@@ -487,10 +484,9 @@ public class TimetableGrid extends View {
         for (Block b : out) {
             b.tint = courseTint(b.course.color);
             if (b.current) {
-                int top = Color.rgb(44 + Color.red(b.tint) * 211 / 255,
-                        44 + Color.green(b.tint) * 211 / 255, 44 + Color.blue(b.tint) * 211 / 255);
                 b.gradient = new LinearGradient(b.rect.left, b.rect.top, b.rect.right, b.rect.bottom,
-                        top, b.tint, Shader.TileMode.CLAMP);
+                        new int[]{frost(b.tint, 104), frost(b.tint, 42), frost(b.tint, 12)},
+                        new float[]{0, .32f, 1}, Shader.TileMode.CLAMP);
             }
         }
         weekBlocks.put(layerWeek, out);
@@ -504,11 +500,17 @@ public class TimetableGrid extends View {
         hsv[1] = Math.min(.65f, hsv[1] * 1.08f);
         hsv[2] = 1f;
         int tint = Color.HSVToColor(hsv);
-        while (Color.luminance(tint) < .32f && hsv[1] > .05f) {
+        while (Color.luminance(tint) < .39f && hsv[1] > .05f) {
             hsv[1] -= .035f;
             tint = Color.HSVToColor(hsv);
         }
         return tint;
+    }
+
+    private static int frost(int tint, int white) {
+        int channel = 255 - white;
+        return Color.rgb(white + Color.red(tint) * channel / 255,
+                white + Color.green(tint) * channel / 255, white + Color.blue(tint) * channel / 255);
     }
 
     private void drawBlock(Canvas canvas, Block b) {
@@ -517,17 +519,17 @@ public class TimetableGrid extends View {
         float radius = Math.min(dp * 8f, b.rect.width() / 3f);
         fill.setColor(b.tint);
         fill.setShader(b.gradient);
-        fill.setAlpha(!b.current ? 25 : filtered ? 58 : 255);
+        fill.setAlpha(!b.current ? 25 : filtered ? 58 : 223);
         canvas.drawRoundRect(b.rect, radius, radius, fill);
         fill.setShader(null);
         if (!b.current) {
             ghostStroke.setColor(b.tint);
             ghostStroke.setAlpha(135);
             canvas.drawRoundRect(b.rect, radius, radius, ghostStroke);
-        } else if (highlightKey != null && !filtered) {
+        } else if (!filtered) {
             stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(dp * 1.6f);
-            stroke.setColor(TEXT_MAIN);
+            stroke.setStrokeWidth(dp * (highlightKey != null ? 1.6f : .7f));
+            stroke.setColor(highlightKey != null ? TEXT_MAIN : 0x9AE7FAFF);
             canvas.drawRoundRect(b.rect, radius, radius, stroke);
         }
 
@@ -558,7 +560,7 @@ public class TimetableGrid extends View {
             text.setTextAlign(Paint.Align.LEFT);
             text.setTypeface(NORMAL);
             text.setTextSize(dp * META_SIZE_DP);
-            text.setColor(dim ? 0xBFFFFFFF : 0xFF112341);
+            text.setColor(dim ? 0xBFFFFFFF : 0xFF071631);
             canvas.drawText(TextUtils.ellipsize(c.room, text, innerW, TextUtils.TruncateAt.END).toString(),
                     0, innerH - dp, text);
         }

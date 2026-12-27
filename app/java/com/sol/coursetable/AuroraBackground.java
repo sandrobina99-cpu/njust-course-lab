@@ -11,36 +11,41 @@ import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
-/** 默认壁纸。只在尺寸变化时建立渐变，滑动换周不需要重建背景。 */
+/** 用椭圆渐变构成静态壁纸，适应窄屏、平板及分屏。 */
 final class AuroraBackground extends Drawable {
     private final Paint paint = new Paint(Paint.DITHER_FLAG);
-    private final Shader[] layers = new Shader[6];
+    private final Shader[] layers = new Shader[9];
 
     @Override protected void onBoundsChange(Rect bounds) {
         float w = bounds.width(), h = bounds.height();
         if (w <= 0 || h <= 0) return;
-        layers[0] = new LinearGradient(0, 0, w * .35f, h,
-                new int[]{0xFF103C97, 0xFF111E50, 0xFF090F30, 0xFF171046},
-                new float[]{0, .36f, .70f, 1}, Shader.TileMode.CLAMP);
-        layers[1] = glow(w * .02f, -h * .05f, w * .95f, h * .27f, -20, 0xFF0077F6);
-        layers[2] = glow(w * 1.04f, h * .15f, w * .56f, h * .48f, 34, 0xFF8942FC);
-        layers[3] = glow(w * .39f, h * 1.08f, w * 1.32f, h * .29f, -29, 0xFF005FFF);
-        // 两道偏轴弧光分别从上方与下方进入，中央保留低亮度以便读表。
-        layers[4] = arc(w * .13f, -h * .25f, w * 1.22f, h * .56f, -27, 0x2278DEFF);
-        layers[5] = arc(w * .88f, h * 1.15f, w * 1.48f, h * .44f, -29, 0x336CBFFF);
+        layers[0] = new LinearGradient(0, 0, .36f*w, h,
+                new int[]{0xFF0D357E,0xFF20245F,0xFF111A53,0xFF142A79},
+                new float[]{0,.36f,.7f,1}, Shader.TileMode.CLAMP);
+        layers[1] = glow(w*.85f, h*.08f, w*.82f, h*.31f, -35, 0xFF6727CF);
+        layers[2] = glow(w*-.09f, h*.27f, w*.82f, h*.39f, 27, 0xFF0B79AD);
+        layers[3] = wave(-w*.32f,-h*.04f,w*1.55f,h*.36f,-28,
+                0x503567FF,0xC5216DEF,0xA43BE3FF,0xA5092A9A);
+        layers[4] = glow(w*1.04f, h*.53f, w*.80f, h*.38f, 34, 0xDE9037E3);
+        layers[5] = wave(w*1.58f,h*.45f,w*1.4f,h*.42f,-32,
+                0x461C41E9,0x904F57E0,0xADB192FF,0x64071865);
+        layers[6] = glow(w*.18f, h*.86f, w*.9f, h*.36f, -20, 0xF90655CC);
+        layers[7] = wave(w*.22f,h*1.22f,w*1.85f,h*.41f,-31,
+                0x80172D92,0xAD0C78CA,0xB179F7FF,0x9D03279B);
+        layers[8] = glow(w*.98f,h*1.07f,w*.77f,h*.3f,-30,0xEA6C36E5);
     }
 
-    private static Shader arc(float x, float y, float rx, float ry, float angle, int color) {
-        int fade = color & 0x00FFFFFF;
-        Shader shader = new RadialGradient(0, 0, 1,
-                new int[]{fade, fade, color, 0x12001E88, 0x32060C46, 0x00060C46},
-                new float[]{0, .48f, .79f, .80f, .85f, 1}, Shader.TileMode.CLAMP);
-        return position(shader, x, y, rx, ry, angle);
+    private static Shader wave(float x, float y, float rx, float ry, float angle,
+                               int core, int middle, int rim, int shade) {
+        return position(new RadialGradient(0, 0, 1, new int[]{
+                core,core,middle,rim,shade,0x0006185F},
+                new float[]{0,.59f,.87f,.927f,.936f,1},Shader.TileMode.CLAMP),
+                x,y,rx,ry,angle);
     }
 
     private static Shader glow(float x, float y, float rx, float ry, float angle, int color) {
-        Shader shader = new RadialGradient(0, 0, 1, color, color & 0x00FFFFFF, Shader.TileMode.CLAMP);
-        return position(shader, x, y, rx, ry, angle);
+        return position(new RadialGradient(0,0,1,color,color & 0x00FFFFFF,
+                Shader.TileMode.CLAMP),x,y,rx,ry,angle);
     }
 
     private static Shader position(Shader shader, float x, float y, float rx, float ry, float angle) {
