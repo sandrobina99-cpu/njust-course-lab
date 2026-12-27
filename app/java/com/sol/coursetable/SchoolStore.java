@@ -2,6 +2,10 @@ package com.sol.coursetable;
 
 import android.content.Context;
 
+import java.time.LocalDate;
+import java.util.Collections;
+import java.util.List;
+
 /** 把同步结果直接写进本机设置，不需要再确认。 */
 final class SchoolStore {
 
@@ -29,11 +33,9 @@ final class SchoolStore {
             sb.append("考试 ").append(result.exams.size()).append(" 场");
         }
         if (!result.grades.isEmpty()) {
-            java.util.List<Grade> updated = result.grades;
-            if (prefs.gradesFor(result.account)) {
-                updated = GradeBook.merge(Grade.parse(prefs.grades()), updated);
-            }
-            prefs.setGrades(Grade.toJson(updated), result.account);
+            List<Grade> history = prefs.gradesFor(result.account) ? prefs.loadGrades() : Collections.emptyList();
+            List<Grade> updated = GradeBook.resolveTerms(result.grades, history, LocalDate.now());
+            prefs.setGrades(Grade.toJson(GradeBook.merge(history, updated)), result.account);
             if (sb.length() > 0) sb.append("，");
             sb.append("成绩 ").append(result.grades.size()).append(" 门");
         }

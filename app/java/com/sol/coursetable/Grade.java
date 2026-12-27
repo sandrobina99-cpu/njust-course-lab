@@ -12,18 +12,29 @@ public class Grade {
 
     public final String name;
     public final String term;    // 学期 / 学年
+    final String sourceTerm;     // 推断学年时保留原始学期代码
     public final String credit;  // 学分
     public final String score;   // 成绩原文，可能是「优秀」这类文字
     public final String gpa;     // 绩点
     public final String type;    // 课程性质 / 类别
 
     public Grade(String name, String term, String credit, String score, String gpa, String type) {
+        this(name, term, credit, score, gpa, type, "");
+    }
+
+    private Grade(String name, String term, String credit, String score, String gpa, String type,
+                  String sourceTerm) {
+        this.sourceTerm = sourceTerm;
         this.name = name == null ? "" : name.trim();
         this.term = term == null ? "" : term.trim();
         this.credit = credit == null ? "" : credit.trim();
         this.score = score == null ? "" : score.trim();
         this.gpa = gpa == null ? "" : gpa.trim();
         this.type = type == null ? "" : type.trim();
+    }
+
+    Grade withTerm(String resolved) {
+        return new Grade(name, resolved, credit, score, gpa, type, term);
     }
 
     /** 数值成绩，无法解析时返回 -1（例如「优秀」「缓考」）。 */
@@ -60,6 +71,7 @@ public class Grade {
                 JSONObject o = new JSONObject();
                 o.put("name", g.name);
                 o.put("term", g.term);
+                if (!g.sourceTerm.isEmpty()) o.put("sourceTerm", g.sourceTerm);
                 o.put("credit", g.credit);
                 o.put("score", g.score);
                 o.put("gpa", g.gpa);
@@ -83,7 +95,8 @@ public class Grade {
                 String name = o.optString("name", "").trim();
                 if (name.isEmpty()) continue;
                 out.add(new Grade(name, o.optString("term", ""), o.optString("credit", ""),
-                        o.optString("score", ""), o.optString("gpa", ""), o.optString("type", "")));
+                        o.optString("score", ""), o.optString("gpa", ""), o.optString("type", ""),
+                        o.optString("sourceTerm", "")));
             }
         } catch (JSONException ignored) {
             // 无法读取本地缓存时返回空列表。

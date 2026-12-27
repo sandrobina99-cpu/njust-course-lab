@@ -51,7 +51,7 @@ final class GradeHtmlParser {
             List<List<String>> grid = HtmlTables.matrix(table);
             if (grid.size() < 2) continue;
             String caption = table.optString("caption", "");
-            if (!parseTable(grid, out, GradeBook.isKnownTerm(caption) ? caption : "") && gradePage) {
+            if (!parseTable(grid, out, looksLikeTerm(caption) ? caption : "") && gradePage) {
                 parseLoose(grid, out);
             }
         }
@@ -78,7 +78,7 @@ final class GradeHtmlParser {
         for (int c = 0; c < header.size(); c++) {
             String h = header.get(c);
             if (h == null || h.isEmpty()) continue;
-            boolean hasYear = h.contains("学年");
+            boolean hasYear = h.contains("学年") || h.equals("年度") || h.equals("开课年度");
             boolean hasTerm = h.contains("学期");
             if (hasYear && hasTerm) {
                 if (mergedTermCol < 0) mergedTermCol = c;
@@ -110,10 +110,7 @@ final class GradeHtmlParser {
             if (name.isEmpty() || isHeaderLike(name)) continue;
 
             String rowTerm = termAt(row, mergedTermCol, yearCol, termCol);
-            String term = rowTerm.isEmpty() ? groupTerm : rowTerm;
-            if (!GradeBook.isKnownTerm(term) && GradeBook.isKnownTerm(groupTerm + " " + rowTerm)) {
-                term = groupTerm + " " + rowTerm;
-            }
+            String term = GradeBook.termInGroup(rowTerm, groupTerm);
             out.add(new Grade(name, term,
                     HtmlTables.at(grid, r, creditCol),
                     HtmlTables.at(grid, r, scoreCol),
@@ -125,11 +122,14 @@ final class GradeHtmlParser {
     }
 
     private static String termAt(List<String> row, int mergedCol, int yearCol, int termCol) {
-        if (!cell(row, mergedCol).isEmpty()) return cell(row, mergedCol);
+        String merged = cell(row, mergedCol);
+        if (GradeBook.isKnownTerm(merged)) return merged;
         String year = yearCol >= 0 ? cell(row, yearCol) : "";
         String term = termCol >= 0 ? cell(row, termCol) : "";
         if (GradeBook.isKnownTerm(term)) return term;
-        if (!year.isEmpty() && !term.isEmpty()) {
+        if (term.isEmpty()) term = merged;
+        if (year.isEmpty() && YEAR_RANGE.matcher(merged).matches()) year = merged;
+        if (!year.isEmpty() && !term.isEmpty() && !year.equals(term)) {
             // 单列学年为起始年份，春季是该学年的后半段。
             if (year.matches("[0-9]{4}") && term.contains("春")) {
                 return year + "-" + (Integer.parseInt(year) + 1) + " " + term;

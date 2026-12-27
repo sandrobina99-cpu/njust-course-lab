@@ -37,7 +37,7 @@ public final class GradeBook {
         Map<String, List<Grade>> groups = new LinkedHashMap<>();
         groups.put(currentTerm, new ArrayList<>());
         if (grades != null) {
-            for (Grade g : grades) {
+            for (Grade g : resolveTerms(grades, Collections.emptyList(), date)) {
                 if (g == null) continue;
                 String key = normalize(g.term);
                 List<Grade> list = groups.get(key);
@@ -69,14 +69,70 @@ public final class GradeBook {
         overall = compute(all);
     }
 
+    // 独立的“1 / 2”仅说明季节。优先使用页面给出的学年，否则以最近已开始的对应学期为准。
+    static String termInGroup(String raw, String group) {
+        if (raw.isEmpty()) return group;
+        Boolean spring = seasonOf(raw);
+        if (spring == null || group.isEmpty()) return raw;
+        Term heading = parseTerm(group);
+        if (heading != null) return new Term(heading.start, spring).canonical();
+        if (group.matches("[0-9]{4}年")) return new Term(Integer.parseInt(group.substring(0, 4)), spring).canonical();
+        Matcher range = RANGE_TERM.matcher(normalizeDashes(clean(group)));
+        if (range.matches()) {
+            int start = Integer.parseInt(range.group(1));
+            if (Integer.parseInt(range.group(2)) == start + 1) return new Term(start, spring).canonical();
+        }
+        return raw;
+    }
+
+    /** 新同步与旧版缓存共用同一规则。只有需要补学年时才复制列表。 */
+    static List<Grade> resolveTerms(List<Grade> grades, List<Grade> history, LocalDate date) {
+        List<Grade> out = grades;
+        for (int i = 0; i < grades.size(); i++) {
+            Grade g = grades.get(i);
+            if (g == null) continue;
+            Boolean spring = seasonOf(g.term);
+            if (spring == null) continue;
+            int year = date.getYear();
+            int start = spring ? year - (date.getMonthValue() == 1 ? 2 : 1)
+                    : year - (date.getMonthValue() < 8 ? 1 : 0);
+            String key = new Term(start, spring).canonical();
+            // 再次同步完整成绩单时，已经定年的旧课不能随手机日期漂移。
+            for (Grade old : history) {
+                if (!old.name.equals(g.name) || !old.credit.equals(g.credit) || !old.score.equals(g.score)) continue;
+                Term previous = parseTerm(old.term);
+                if (previous != null && previous.spring == spring) {
+                    key = previous.canonical();
+                    break;
+                }
+            }
+            if (out == grades) out = new ArrayList<>(grades);
+            out.set(i, g.withTerm(key));
+        }
+        // 旧缓存有时同时存在代码和带学年的记录，优先保留明确给出学年的那一条。
+        if (out != grades) {
+            out.removeIf(g -> g != null && !g.sourceTerm.isEmpty() && grades.stream().anyMatch(other ->
+                    other != null && other.sourceTerm.isEmpty() && other.name.equals(g.name)
+                    && normalize(other.term).equals(g.term)));
+        }
+        return out;
+    }
+
     /** 学校可能只返回选定学期。按学期替换快照，避免重复计入已更正的成绩。 */
     static List<Grade> merge(List<Grade> previous, List<Grade> incoming) {
         java.util.Set<String> refreshed = new java.util.HashSet<>();
-        for (Grade g : incoming) refreshed.add(normalize(g.term));
+        for (Grade g : incoming) {
+            // 没有学年的成绩可能只是该学期的一部分，只替换同一门课。
+            if (g.sourceTerm.isEmpty()) refreshed.add(normalize(g.term));
+        }
         List<Grade> combined = new ArrayList<>(incoming);
         for (Grade g : previous) {
             String key = normalize(g.term);
             if (refreshed.contains(key)) continue;
+            if (incoming.stream().anyMatch(n -> n.name.equals(g.name)
+                    && (normalize(n.term).equals(key) || (!g.sourceTerm.isEmpty()
+                    && n.sourceTerm.isEmpty() && isKnownTerm(n.term)
+                    && g.score.equals(n.score) && g.credit.equals(n.credit))))) continue;
             // 旧版只存学年，补读到完整的学期后避免将同一门课计入两次。
             if (!isKnownTerm(key) && incoming.stream().anyMatch(n -> n.name.equals(g.name))) continue;
             combined.add(g);
@@ -181,8 +237,8 @@ public final class GradeBook {
     }
 
     private static Boolean seasonOf(String raw) {
-        if (raw == null) return null;
-        String t = WHITESPACE.matcher(raw).replaceAll("");
+        if (raw == null || raw.isEmpty() || raw.length() > 32) return null;
+        String t = WHITESPACE.matcher(raw).replaceAll("").replace('１', '1').replace('２', '2');
         if ((t.startsWith("(") && t.endsWith(")")) || (t.startsWith("（") && t.endsWith("）"))) {
             t = t.substring(1, t.length() - 1);
         }

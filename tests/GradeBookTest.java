@@ -21,6 +21,7 @@ public final class GradeBookTest {
     private static int passed;
 
     public static void main(String[] args) throws Exception {
+        resolvesSemesterCodes();
         normalizesTermAliasesAndKeepsUnknown();
         derivesCurrentTermFromDate();
         assertEquals(AUTUMN_26, GradeBook.normalize("2026-2027-01"), "前导零");
@@ -48,6 +49,46 @@ public final class GradeBookTest {
         parsesLooseTableWithGroupAndSummary();
         keepsJsonRoundTripCompatible();
         System.out.println("GradeBookTest: " + passed + " 项断言全部通过");
+    }
+
+    private static void resolvesSemesterCodes() throws Exception {
+        LocalDate fall = LocalDate.of(2026, 12, 27);
+        LocalDate nextFall = fall.plusYears(1);
+        JSONArray rows = new JSONArray().put(row("课程名称", "学期", "学分", "成绩"))
+                .put(row("示例课", "1", "2", "86"));
+        JSONObject table = table(rows);
+        JSONObject page = new JSONObject().put("tables", new JSONArray().put(table));
+        List<Grade> raw = GradeHtmlParser.parse(page);
+        GradeBook book = new GradeBook(Grade.parse(Grade.toJson(raw)), fall);
+        assertEquals(Collections.singletonList(AUTUMN_26), book.terms, "不会额外显示代码 1");
+        assertClose(86, book.stats(book.currentTerm).weighted, "第一学期计入本学期加权");
+        assertClose(86, book.stats(book.currentTerm).average, "第一学期计入本学期平均");
+        assertClose(2, book.overall.credits, "累计统计仅计一次");
+        List<Grade> saved = Grade.parse(Grade.toJson(GradeBook.resolveTerms(raw, empty(), fall)));
+        assertEquals("1", saved.get(0).sourceTerm, "保留原始学期代码");
+        assertEquals(AUTUMN_26, saved.get(0).term, "缓存持久化学年");
+        assertEquals(0, new GradeBook(saved, nextFall).stats(GradeBook.currentTerm(nextFall)).count, "旧课不漂移");
+        List<Grade> repeated = GradeBook.resolveTerms(raw, saved, nextFall);
+        assertEquals(AUTUMN_26, repeated.get(0).term, "跨年重读已知成绩");
+        assertEquals(1, GradeBook.merge(saved, repeated).size(), "重读不重复");
+        Grade full = new Grade("示例课", "2026-2027-1", "2", "86", "", "");
+        assertEquals(1, new GradeBook(Arrays.asList(raw.get(0), full), fall).overall.count, "缓存两种写法只计一次");
+        table.put("caption", "2025-2026学年第一学期成绩单");
+        List<Grade> previous = GradeHtmlParser.parse(page);
+        assertEquals(AUTUMN_25, GradeBook.normalize(previous.get(0).term), "标题日期优先于当前日期");
+        assertEquals(1, GradeBook.merge(saved, previous).size(), "补充学年时修正推断值");
+        table.put("caption", "2025-2026学年");
+        assertEquals(AUTUMN_25, GradeBook.normalize(GradeHtmlParser.parse(page).get(0).term), "用表格学年补全学期");
+        for (String code : Arrays.asList("01", "第一学期", "１", "秋季")) {
+            Grade g = new Grade("秋季课", code, "1", "90", "", "");
+            assertEquals(1, new GradeBook(Collections.singletonList(g), LocalDate.of(2027, 1, 1))
+                    .stats(AUTUMN_26).count, "一月份所属秋季");
+        }
+        Grade spring = new Grade("春季课", "2", "1", "85", "", "");
+        assertEquals(1, new GradeBook(Collections.singletonList(spring), fall).stats(SPRING_25).count,
+                "仅有代码不推断到未来学期");
+        assertEquals(1, new GradeBook(Collections.singletonList(spring), LocalDate.of(2027, 3, 1))
+                .stats(SPRING_26).count, "春季当期识别");
     }
 
     private static void normalizesTermAliasesAndKeepsUnknown() {

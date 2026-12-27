@@ -298,7 +298,7 @@ public class MainActivity extends Activity {
     /** 读取上次同步下来的考试安排和成绩。 */
     private void loadSchoolData() {
         exams = Exam.parse(prefs.exams());
-        grades = Grade.parse(prefs.grades());
+        grades = prefs.loadGrades();
     }
 
     private void applyData(ScheduleJson.Data d, boolean persist) {
@@ -1298,11 +1298,16 @@ public class MainActivity extends Activity {
         total.addView(totals);
         gradeDetail.addView(total, cardLp());
 
-        TextView selector = textButton(termLabel(selectedTerm) + "   ▾", false);
+        boolean canSwitch = book.terms.size() > 1;
+        TextView selector = textButton(termLabel(selectedTerm) + (canSwitch ? "   ▾" : ""), false);
         selector.setTextSize(16f);
         selector.setMinHeight(dp(48));
         selector.setGravity(Gravity.CENTER_VERTICAL);
-        selector.setOnClickListener(v -> chooseTerm());
+        if (canSwitch) selector.setOnClickListener(v -> chooseTerm());
+        else {
+            selector.setClickable(false);
+            selector.setBackground(null);
+        }
         gradeDetail.addView(selector, cardLp());
 
         ScrollView scroll = new ScrollView(this);
@@ -1338,6 +1343,7 @@ public class MainActivity extends Activity {
 
     private String termLabel(String term) {
         if (term.isEmpty()) return "未标明学期";
+        if (term.matches("[0-9]{1,2}")) return "第 " + term + " 学期（学年未标明）";
         return term.equals(book.currentTerm) ? term + "  ·  本学期" : term;
     }
 
@@ -1361,7 +1367,7 @@ public class MainActivity extends Activity {
                 .setTitle("成绩统计")
                 .setMessage("加权平均学分绩 = 各门成绩与学分乘积之和 ÷ 对应学分之和。只计入有正学分的百分制成绩。\n\n"
                         + "平均分按百分制成绩直接求平均，包含 0 分。优秀、合格等文字成绩仅展示。累计统计按所有课程计算。\n\n"
-                        + "2 至 7 月默认春季学期，8 月至次年 1 月默认秋季学期。学期不明的成绩单独列出，仍计入累计统计。")
+                        + "2 至 7 月默认春季学期，8 月至次年 1 月默认秋季学期。只有学期代码时，1 对应秋季，2 对应春季，按最近已开始的对应学期归类。其余未标明学期的成绩单列。")
                 .setPositiveButton("知道了", null);
         if (!grades.isEmpty()) info.setNeutralButton("清空成绩", (d, w) ->
                 new AlertDialog.Builder(this, R.style.DarkDialog).setTitle("清空所有学期的成绩？")

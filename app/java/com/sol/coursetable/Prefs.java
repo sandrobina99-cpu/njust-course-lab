@@ -224,6 +224,16 @@ public class Prefs {
     }
 
     /** 成绩 JSON 数组 */
+    java.util.List<Grade> loadGrades() {
+        java.util.List<Grade> saved = Grade.parse(grades());
+        java.util.List<Grade> resolved = GradeBook.resolveTerms(saved, java.util.Collections.emptyList(), LocalDate.now());
+        if (resolved != saved) {
+            // 仅补学年，沿用已有账号关联状态。
+            sp.edit().putString("grades", Grade.toJson(resolved)).apply();
+        }
+        return resolved;
+    }
+
     public String grades() {
         return sp.getString("grades", null);
     }
