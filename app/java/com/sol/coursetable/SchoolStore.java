@@ -29,7 +29,11 @@ final class SchoolStore {
             sb.append("考试 ").append(result.exams.size()).append(" 场");
         }
         if (!result.grades.isEmpty()) {
-            prefs.setGrades(Grade.toJson(result.grades));
+            java.util.List<Grade> updated = result.grades;
+            if (prefs.gradesFor(result.account)) {
+                updated = GradeBook.merge(Grade.parse(prefs.grades()), updated);
+            }
+            prefs.setGrades(Grade.toJson(updated), result.account);
             if (sb.length() > 0) sb.append("，");
             sb.append("成绩 ").append(result.grades.size()).append(" 门");
         }

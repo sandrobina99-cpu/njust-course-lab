@@ -71,6 +71,11 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK = 41;
     private static final int REQ_AI_IMAGE = 42;
     private static final int REQ_NOTIFY = 43;
+    private static final int REQ_SAVE_APK = 44;
+
+    private File pendingApk;
+    private Runnable deferredDownloadResult;
+    private boolean downloading;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -84,6 +89,12 @@ public class MainActivity extends Activity {
     private View photoShade;
     private LinearLayout content;
     private FrameLayout pageHost;
+    private PageTransition transition;
+    private ScrollView overview;
+    private LinearLayout gradeDetail;
+    private String selectedTerm;
+    private GradeBook book;
+    private List<Grade> indexedGrades;
     private LinearLayout pageTable, pageApps, pageProfile;
     private LiquidNav nav;
     private GlassBackdrop glass;
@@ -155,6 +166,11 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (deferredDownloadResult != null) {
+            Runnable result = deferredDownloadResult;
+            deferredDownloadResult = null;
+            result.run();
+        }
         if (lastSync != prefs.lastSync()) refreshFromPrefs(null);
         if (deferredLogin) {
             deferredLogin = false;
@@ -185,12 +201,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        transition.finish();
+        nav.finishMotion();
         resumed = false;
         appsList.removeCallbacks(refreshAgenda);
         if (syncReceiverRegistered) {
             unregisterReceiver(syncReceiver);
             syncReceiverRegistered = false;
         }
+    }
+
+    @Override protected void onDestroy() {
+        if (pendingApk != null) pendingApk.delete();
+        deferredDownloadResult = null;
+        super.onDestroy();
     }
 
     private void syncReminders() {
@@ -200,7 +224,9 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (page != 1) {
+        if (page == 0 && gradeDetail.getVisibility() == View.VISIBLE) {
+            closeGradesPage();
+        } else if (page != 1) {
             selectPage(1);
         } else if (filterChip.getVisibility() == View.VISIBLE) {
             applyFilter(null, null);
@@ -212,6 +238,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_APK) {
+            File ready = pendingApk;
+            pendingApk = null;
+            if (ready == null) {
+                toast("下载缓存已失效，请重新检查更新");
+            } else if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                saveApk(ready, data.getData());
+            } else {
+                ready.delete();
+            }
+            return;
+        }
         if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             try {
@@ -328,15 +366,23 @@ public class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         root.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        pageHost = new FrameLayout(this);
+        pageHost = new FrameLayout(this) {
+            @Override public boolean onInterceptTouchEvent(android.view.MotionEvent e) {
+                return transition.isRunning() || super.onInterceptTouchEvent(e);
+            }
+            @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+                return transition.isRunning() || super.onTouchEvent(e);
+            }
+        };
         content.addView(pageHost, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         pageTable = buildTablePage();
         pageApps = buildAppsPage();
         pageProfile = buildProfilePage();
-        pageHost.addView(pageTable, new FrameLayout.LayoutParams(MATCH, MATCH));
         pageHost.addView(pageApps, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pageHost.addView(pageTable, new FrameLayout.LayoutParams(MATCH, MATCH));
         pageHost.addView(pageProfile, new FrameLayout.LayoutParams(MATCH, MATCH));
+        transition = new PageTransition(pageHost);
 
         nav = buildNav();
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, dp(56));
@@ -800,7 +846,13 @@ public class MainActivity extends Activity {
         appsList.setPadding(dp(4), dp(10), dp(4), dp(22));
         sv.addView(appsList, new FrameLayout.LayoutParams(MATCH, WRAP));
         LinearLayout wrap = new LinearLayout(this);
-        wrap.addView(sv, new LinearLayout.LayoutParams(MATCH, MATCH));
+        overview = sv;
+        wrap.addView(overview, new LinearLayout.LayoutParams(MATCH, MATCH));
+        gradeDetail = new LinearLayout(this);
+        gradeDetail.setOrientation(LinearLayout.VERTICAL);
+        gradeDetail.setPadding(dp(4), dp(10), dp(4), 0);
+        gradeDetail.setVisibility(View.GONE);
+        wrap.addView(gradeDetail, new LinearLayout.LayoutParams(MATCH, MATCH));
         return wrap;
     }
 
@@ -852,17 +904,17 @@ public class MainActivity extends Activity {
         statRow.addView(statBlock(String.valueOf(names.size()), "门课程"), new LinearLayout.LayoutParams(0, WRAP, 1f));
         statRow.addView(statBlock(String.valueOf(prefs.totalWeeks()), "教学周"), new LinearLayout.LayoutParams(0, WRAP, 1f));
         statCard.addView(statRow);
-        if (exams.isEmpty() && grades.isEmpty()) {
-            LinearLayout pair = new LinearLayout(this);
-            LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, MATCH, 1f);
-            left.rightMargin = dp(10);
-            pair.addView(examCard(), left);
-            pair.addView(gradeCard(), new LinearLayout.LayoutParams(0, MATCH, 1f));
-            appsList.addView(pair, cardLp());
-        } else {
-            appsList.addView(examCard(), cardLp());
-            appsList.addView(gradeCard(), cardLp());
+        if (indexedGrades != grades || book == null || !book.currentTerm.equals(GradeBook.currentTerm(today))) {
+            GradeBook next = new GradeBook(grades, today);
+            if (book == null || !next.currentTerm.equals(book.currentTerm) || !next.terms.contains(selectedTerm)) {
+                selectedTerm = next.currentTerm;
+            }
+            book = next;
+            indexedGrades = grades;
+            if (gradeDetail.getVisibility() == View.VISIBLE) renderGrades();
         }
+        appsList.addView(examCard(), cardLp());
+        appsList.addView(gradeCard(), cardLp());
         appsList.addView(statCard, cardLp());
     }
 
@@ -1036,48 +1088,23 @@ public class MainActivity extends Activity {
     private View gradeCard() {
         LinearLayout card = card();
         card.addView(cardHeader("成绩   ›"));
-        card.setOnClickListener(v -> showGradesDialog());
-
-        if (grades.isEmpty()) {
-            card.addView(emptyLine("暂无成绩"));
-            return card;
-        }
-
-        int numeric = 0;
-        double sum = 0;
-        double credits = 0;
-        double weighted = 0;
-        for (Grade g : grades) {
-            double s = g.scoreValue();
-            if (s < 0) continue;
-            numeric++;
-            sum += s;
-            double c = g.creditValue();
-            if (c > 0) {
-                credits += c;
-                weighted += s * c;
-            }
-        }
-        String average = "—";
-        if (numeric > 0) average = oneDecimal(credits > 0 ? weighted / credits : sum / numeric);
-
-        LinearLayout statRow = new LinearLayout(this);
-        statRow.setOrientation(LinearLayout.HORIZONTAL);
-        statRow.setPadding(dp(16), dp(4), dp(16), dp(10));
-        statRow.addView(statBlock(String.valueOf(grades.size()), "门课程"),
-                new LinearLayout.LayoutParams(0, WRAP, 1f));
-        statRow.addView(statBlock(oneDecimal(credits), "学分"),
-                new LinearLayout.LayoutParams(0, WRAP, 1f));
-        statRow.addView(statBlock(average, "平均分"),
-                new LinearLayout.LayoutParams(0, WRAP, 1f));
-        card.addView(statRow);
-
-        int limit = Math.min(grades.size(), 5);
-        for (int i = 0; i < limit; i++) card.addView(gradeRow(grades.get(i)));
-        if (grades.size() > limit) {
-            card.addView(moreRow("查看全部 " + grades.size() + " 门", v -> showGradesDialog()));
-        }
+        card.setOnClickListener(v -> showGradesPage());
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(dp(16), dp(4), dp(8), dp(14));
+        addMetric(row, book.stats(book.currentTerm).weighted, "本学期加权");
+        addMetric(row, book.overall.weighted, "总加权平均学分绩");
+        addMetric(row, book.overall.average, "总平均分");
+        card.addView(row);
+        int count = book.courses(book.currentTerm).size();
+        String hint = grades.isEmpty() ? "同步研究生系统后查看成绩"
+                : count == 0 ? "本学期暂无成绩，查看其他学期  ›" : "本学期 " + count + " 门课，查看明细  ›";
+        card.addView(moreRow(hint, v -> showGradesPage()));
         return card;
+    }
+
+    private void addMetric(LinearLayout row, double number, String label) {
+        String value = Double.isFinite(number) ? String.format(Locale.ROOT, "%.2f", number) : "—";
+        row.addView(statBlock(value, label), new LinearLayout.LayoutParams(0, WRAP, 1f));
     }
 
     private List<Exam> sortedExams() {
@@ -1161,7 +1188,6 @@ public class MainActivity extends Activity {
         col.addView(name);
 
         StringBuilder sub = new StringBuilder();
-        appendPart(sub, g.term);
         appendPart(sub, g.type);
         appendPart(sub, g.credit.isEmpty() ? "" : g.credit + " 学分");
         if (sub.length() > 0) {
@@ -1228,35 +1254,125 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    private void showGradesDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(4), dp(4), dp(4), dp(8));
-        if (grades.isEmpty()) {
-            box.addView(emptyLine("还没有成绩。"));
-        } else {
-            for (Grade g : grades) box.addView(gradeRow(g));
+    private void closeGradesPage() {
+        gradeDetail.animate().cancel();
+        gradeDetail.setAlpha(1);
+        gradeDetail.setTranslationY(0);
+        gradeDetail.setVisibility(View.GONE);
+        overview.setVisibility(View.VISIBLE);
+    }
+
+    private void showGradesPage() {
+        selectedTerm = book.currentTerm;
+        renderGrades();
+        overview.setVisibility(View.GONE);
+        gradeDetail.setVisibility(View.VISIBLE);
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            gradeDetail.setAlpha(.4f);
+            gradeDetail.setTranslationY(dp(10));
+            gradeDetail.animate().translationY(0).alpha(1).setDuration(230).start();
         }
+    }
 
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box, new FrameLayout.LayoutParams(MATCH, WRAP));
+    private void renderGrades() {
+        gradeDetail.removeAllViews();
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = textButton("‹  概览", false);
+        back.setOnClickListener(v -> closeGradesPage());
+        header.addView(back);
+        TextView title = pageTitle("成绩");
+        title.setGravity(Gravity.CENTER);
+        header.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView info = textButton("说明", true);
+        info.setOnClickListener(v -> gradeInfo());
+        header.addView(info);
+        gradeDetail.addView(header);
 
-        final AlertDialog dlg = new AlertDialog.Builder(this, R.style.DarkDialog)
-                .setTitle("成绩")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .setNeutralButton("清空", null)
-                .create();
-        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener(v -> {
-                    grades = new ArrayList<>();
-                    prefs.setGrades(null);
-                    if (page == 0) rebuildAppsPage();
-                    rebuildProfilePage();
-                    toast("已清空成绩");
-                    dlg.dismiss();
-                }));
-        dlg.show();
+        LinearLayout total = glassCard(GlassSurface.FEATURE);
+        total.addView(cardHeader("全部学期"));
+        LinearLayout totals = new LinearLayout(this);
+        totals.setPadding(dp(16), dp(4), dp(16), dp(18));
+        addMetric(totals, book.overall.weighted, "总加权平均学分绩");
+        addMetric(totals, book.overall.average, "总平均分");
+        total.addView(totals);
+        gradeDetail.addView(total, cardLp());
+
+        TextView selector = textButton(termLabel(selectedTerm) + "   ▾", false);
+        selector.setTextSize(16f);
+        selector.setMinHeight(dp(48));
+        selector.setGravity(Gravity.CENTER_VERTICAL);
+        selector.setOnClickListener(v -> chooseTerm());
+        gradeDetail.addView(selector, cardLp());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> GlassBackdrop.repaint(v));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, dp(14));
+        scroll.addView(list, new FrameLayout.LayoutParams(MATCH, WRAP));
+        gradeDetail.addView(scroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+        GradeBook.Stats stats = book.stats(selectedTerm);
+        LinearLayout term = card();
+        LinearLayout metrics = new LinearLayout(this);
+        metrics.setPadding(dp(16), dp(16), dp(8), dp(16));
+        addMetric(metrics, stats.weighted, "加权平均学分绩");
+        addMetric(metrics, stats.average, "平均分");
+        metrics.addView(statBlock(oneDecimal(stats.credits), "计入加权的学分"),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        term.addView(metrics);
+        list.addView(term);
+
+        LinearLayout rows = card();
+        List<Grade> items = book.courses(selectedTerm);
+        rows.addView(cardHeader("课程明细  ·  " + items.size() + " 门"));
+        if (items.isEmpty()) {
+            rows.addView(emptyLine(grades.isEmpty() ? "到设置同步研究生系统后，成绩会显示在这里。"
+                    : "本学期暂无成绩，点击上方学期可查看其他记录。"));
+        }
+        for (Grade g : items) rows.addView(gradeRow(g));
+        rows.setPadding(0, 0, 0, dp(6));
+        list.addView(rows, cardLp());
+    }
+
+    private String termLabel(String term) {
+        if (term.isEmpty()) return "未标明学期";
+        return term.equals(book.currentTerm) ? term + "  ·  本学期" : term;
+    }
+
+    private void chooseTerm() {
+        GradeBook snapshot = book;
+        String[] labels = new String[snapshot.terms.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = termLabel(snapshot.terms.get(i));
+        new AlertDialog.Builder(this, R.style.DarkDialog).setTitle("选择学期")
+                .setSingleChoiceItems(labels, snapshot.terms.indexOf(selectedTerm), (dialog, i) -> {
+                    dialog.dismiss();
+                    String term = snapshot.terms.get(i);
+                    if (book.terms.contains(term) && !term.equals(selectedTerm)) {
+                        selectedTerm = term;
+                        renderGrades();
+                    }
+                }).show();
+    }
+
+    private void gradeInfo() {
+        AlertDialog.Builder info = new AlertDialog.Builder(this, R.style.DarkDialog)
+                .setTitle("成绩统计")
+                .setMessage("加权平均学分绩 = 各门成绩与学分乘积之和 ÷ 对应学分之和。只计入有正学分的百分制成绩。\n\n"
+                        + "平均分按百分制成绩直接求平均，包含 0 分。优秀、合格等文字成绩仅展示。累计统计按所有课程计算。\n\n"
+                        + "2 至 7 月默认春季学期，8 月至次年 1 月默认秋季学期。学期不明的成绩单独列出，仍计入累计统计。")
+                .setPositiveButton("知道了", null);
+        if (!grades.isEmpty()) info.setNeutralButton("清空成绩", (d, w) ->
+                new AlertDialog.Builder(this, R.style.DarkDialog).setTitle("清空所有学期的成绩？")
+                        .setMessage("只删除本机成绩，不影响学校记录。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("清空", (confirm, which) -> {
+                            grades = new ArrayList<>();
+                            prefs.setGrades(null, "");
+                            rebuildAppsPage();
+                        }).show());
+        info.show();
     }
 
     private TextView emptyLine(String text) {
@@ -1399,6 +1515,10 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdates() {
+        if (downloading) {
+            toast("正在下载安装包，请稍候");
+            return;
+        }
         if (checkingUpdate) return;
         checkingUpdate = true;
         updateAction.setEnabled(false);
@@ -1435,8 +1555,11 @@ public class MainActivity extends Activity {
             String detail = "当前版本 v" + installed.versionName;
             if (!release.notes.isEmpty()) detail += "\n\n" + release.notes;
             dialog.setTitle("发现新版本 v" + release.versionName)
-                    .setMessage(detail + "\n\n将在浏览器中下载，下载完成后请打开安装包。")
-                    .setPositiveButton("下载更新", (d, w) -> openRelease(release.apkUrl))
+                    .setMessage(detail + "\n\n默认用系统浏览器下载。下载失败时可选「备用下载」，在应用内校验后保存。")
+                    .setPositiveButton("下载更新", (d, w) -> {
+                        if (!BrowserLauncher.open(this, release.apkUrl)) downloadApk(release);
+                    })
+                    .setNeutralButton("备用下载", (d, w) -> downloadApk(release))
                     .setNegativeButton("稍后", null);
         } else {
             dialog.setTitle("已是最新版本").setMessage(getString(R.string.app_name) + "  v" + installed.versionName)
@@ -1447,12 +1570,89 @@ public class MainActivity extends Activity {
     }
 
     private void openRelease(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
-        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+        if (!BrowserLauncher.open(this, url)) {
             copyToClipboard(url);
             toast("无法打开浏览器，已复制链接");
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void downloadApk(ReleaseInfo release) {
+        if (downloading) return;
+        downloading = true;
+        toast("正在下载并核对安装包…");
+        new Thread(() -> {
+            File file = null;
+            try {
+                file = File.createTempFile("update-", ".apk", getCacheDir());
+                UpdateClient.download(release, file);
+                PackageManager pm = getPackageManager();
+                PackageInfo current = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+                PackageInfo apk = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNATURES);
+                if (apk == null || !getPackageName().equals(apk.packageName)
+                        || !release.versionName.equals(apk.versionName) || apk.versionCode != release.versionCode
+                        || current.signatures == null || current.signatures.length == 0
+                        || !java.util.Arrays.equals(apk.signatures, current.signatures)) {
+                    throw new SecurityException("Invalid update");
+                }
+                File ready = file;
+                deliverDownload(ready, () -> {
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("application/vnd.android.package-archive")
+                                .putExtra(Intent.EXTRA_TITLE, Uri.parse(release.apkUrl).getLastPathSegment()),
+                                REQ_SAVE_APK);
+                    } catch (RuntimeException e) {
+                        pendingApk = null;
+                        ready.delete();
+                        copyToClipboard(release.apkUrl);
+                        toast("无法打开文件选择器，已复制下载链接");
+                    }
+                });
+            } catch (Exception failure) {
+                if (file != null) file.delete();
+                deliverDownload(null, () -> {
+                    new AlertDialog.Builder(this, R.style.DarkDialog)
+                            .setTitle("未保存安装包")
+                            .setMessage(failure instanceof SecurityException ? "安装包版本或签名校验失败。"
+                                    : "未能从 GitHub 完整下载，请检查网络或稍后重试。")
+                            .setPositiveButton("前往发布页", (dialog, w) -> openRelease(UpdateClient.RELEASES))
+                            .setNeutralButton("复制链接", (dialog, w) -> copyToClipboard(release.apkUrl))
+                            .setNegativeButton("关闭", null).show();
+                });
+            }
+        }, "download-update").start();
+    }
+
+    // 下载期间用户可能已切到其他应用，回到前台后再打开系统文件选择器。
+    private void deliverDownload(File ready, Runnable result) {
+        runOnUiThread(() -> {
+            downloading = false;
+            if (isFinishing() || isDestroyed()) {
+                if (ready != null) ready.delete();
+                return;
+            }
+            pendingApk = ready;
+            if (resumed) result.run();
+            else deferredDownloadResult = result;
+        });
+    }
+
+    private void saveApk(File file, Uri uri) {
+        new Thread(() -> {
+            try {
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new java.io.IOException();
+                    java.nio.file.Files.copy(file.toPath(), out);
+                }
+                runOnUiThread(() -> toast("已保存，请在文件管理器中打开安装包"));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("保存失败，请检查存储空间和所选位置"));
+            } finally {
+                file.delete();
+            }
+        }, "save-update").start();
     }
 
     private void group(LinearLayout parent, int id, String title, String value) {
@@ -2978,29 +3178,22 @@ public class MainActivity extends Activity {
     }
 
     private void selectPage(int index) {
-        int previous = page;
         boolean changed = index != page;
-        if (!changed && nav.getChildAt(index).isSelected()) return;
+        if (!changed && nav.getChildAt(index).isSelected()) {
+            if (index == 0 && gradeDetail.getVisibility() == View.VISIBLE) closeGradesPage();
+            return;
+        }
         nav.select(index, changed);
         page = index;
         appsList.removeCallbacks(refreshAgenda);
-        if (index == 0) refreshAgenda.run();
-        if (index == 2) rebuildProfilePage();
-        View[] pages = {pageApps, pageTable, pageProfile};
-        for (int i = 0; i < pages.length; i++) {
+        if (index == 0) {
+            if (pageApps.getVisibility() == View.GONE) closeGradesPage();
+            refreshAgenda.run();
+        }
+        if (index == 2 && pageProfile.getVisibility() == View.GONE) rebuildProfilePage();
+        transition.show(index, changed);
+        for (int i = 0; i < navIcons.length; i++) {
             boolean active = i == index;
-            View pane = pages[i];
-            pane.animate().cancel();
-            pane.setVisibility(active ? View.VISIBLE : View.GONE);
-            pane.setAlpha(1f);
-            pane.setTranslationX(0);
-            if (active && changed && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                pane.setAlpha(.68f);
-                pane.setTranslationX(dp(12) * Integer.signum(index - previous));
-                pane.animate().alpha(1f).translationX(0).setDuration(240)
-                        .setInterpolator(new android.view.animation.PathInterpolator(.2f, .72f, .22f, 1f))
-                        .withEndAction(() -> GlassBackdrop.repaint(pane)).start();
-            }
             int color = active ? Color.WHITE : 0xFFE2ECFF;
             navIcons[i].setColorFilter(color);
             navLabels[i].setTextColor(color);

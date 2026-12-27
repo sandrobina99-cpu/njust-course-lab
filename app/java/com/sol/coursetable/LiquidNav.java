@@ -284,6 +284,10 @@ final class LiquidNav extends LinearLayout {
         targetIndex = index;
     }
 
+    static long durationForSlots(float slots) {
+        return DUR_BASE + Math.round(90f * Math.min(1f, slots / 2f));
+    }
+
     private void startAnimTo(int index) {
         float tl = slotLeft(index);
         float tr = slotRight(index);
@@ -311,7 +315,7 @@ final class LiquidNav extends LinearLayout {
         else if (ec < sc - 0.01f) animDir = -1;
         else animDir = Math.abs(tr - curR) >= Math.abs(tl - curL) ? 1 : -1;
         float dist = Math.max(Math.abs(tl - curL), Math.abs(tr - curR));
-        long dur = DUR_BASE + Math.round(90f * Math.min(1f, dist / Math.max(1f, slotW * 2f)));
+        long dur = durationForSlots(dist / Math.max(1f, slotW));
         anim.setDuration(dur);
         // 复用被中断的动画时清掉旧进度，第一帧严格从刚保存的左右边缘开始。
         anim.setCurrentFraction(0f);

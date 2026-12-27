@@ -215,7 +215,7 @@ final class NjustPages {
                     + "var cell=row.cells[c];"
                     + "cells.push({t:txt(cell),rs:cell.rowSpan||1,cs:cell.colSpan||1});}"
                     + "rows.push(cells);}"
-                    + "return {text:txt(t),rows:rows};}"
+                    + "return {text:txt(t),caption:t.caption?txt(t.caption):'',rows:rows};}"
                     + "function collect(doc){"
                     + "var out=[];if(!doc)return out;"
                     + "var ts=doc.querySelectorAll('table');"

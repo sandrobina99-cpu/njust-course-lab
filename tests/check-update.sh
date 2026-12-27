@@ -18,3 +18,6 @@ echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $jar" | 
 javac -encoding UTF-8 -cp "$jar" -d "$work" app/java/com/sol/coursetable/ReleaseInfo.java app/java/com/sol/coursetable/UpdateClient.java tests/ReleaseInfoTest.java tests/UpdateClientTest.java
 java -cp "$work:$jar" com.sol.coursetable.ReleaseInfoTest
 java -cp "$work:$jar" com.sol.coursetable.UpdateClientTest
+src=app/java/com/sol/coursetable
+javac -encoding UTF-8 -cp "$jar" -d "$work" "$src"/{Grade,GradeBook,GradeHtmlParser,HtmlTables}.java tests/GradeBookTest.java
+java -cp "$work:$jar" com.sol.coursetable.GradeBookTest

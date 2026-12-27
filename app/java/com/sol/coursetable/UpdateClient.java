@@ -4,6 +4,9 @@ import org.json.JSONException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.File;
+import java.io.OutputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.ProtocolException;
 import java.net.URL;
@@ -28,13 +31,26 @@ final class UpdateClient {
     }
 
     private static ReleaseInfo fetch(URL url, boolean asset) throws IOException, JSONException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        transfer(url, asset, out, MAX_BYTES);
+        return ReleaseInfo.parse(new String(out.toByteArray(), StandardCharsets.UTF_8), REPO);
+    }
+
+    static void download(ReleaseInfo release, File target) throws IOException {
+        URL url = redirect(new URL(RELEASES), release.apkUrl);
+        try (OutputStream out = new FileOutputStream(target)) {
+            transfer(url, true, out, 16 * 1024 * 1024);
+        }
+    }
+
+    private static void transfer(URL url, boolean asset, OutputStream out, int limit) throws IOException {
         for (int hop = 0; hop <= 3; hop++) {
             HttpsURLConnection http = (HttpsURLConnection) url.openConnection();
             try {
                 http.setInstanceFollowRedirects(false);
                 http.setUseCaches(false);
                 http.setConnectTimeout(5000);
-                http.setReadTimeout(7000);
+                http.setReadTimeout(limit == MAX_BYTES ? 7000 : 20000);
                 http.setRequestProperty("User-Agent", "NJKYS-Android");
                 if (!asset) http.setRequestProperty("Accept", "application/vnd.github+json");
                 int status = http.getResponseCode();
@@ -48,14 +64,19 @@ final class UpdateClient {
                 }
                 if (status != 200) throw new ProtocolException("GitHub 暂时无法提供更新信息。");
                 try (InputStream in = http.getInputStream()) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    int total = 0;
                     byte[] buf = new byte[8192];
                     int n;
                     while ((n = in.read(buf)) != -1) {
-                        if (out.size() + n > MAX_BYTES) throw new JSONException("Response too large");
+                        total += n;
+                        if (total > limit) throw new ProtocolException("更新文件超出大小限制。");
                         out.write(buf, 0, n);
                     }
-                    return ReleaseInfo.parse(new String(out.toByteArray(), StandardCharsets.UTF_8), REPO);
+                    if (total == 0 || (http.getContentLengthLong() >= 0
+                            && http.getContentEncoding() == null && http.getContentLengthLong() != total)) {
+                        throw new IOException("Incomplete download");
+                    }
+                    return;
                 }
             } finally {
                 http.disconnect();

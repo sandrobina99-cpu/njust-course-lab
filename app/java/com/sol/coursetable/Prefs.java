@@ -189,6 +189,7 @@ public class Prefs {
     public boolean saveLogin(String id, String password) {
         SharedPreferences.Editor edit = sp.edit().remove("njustPass").remove("njustRemember")
                 .remove("schoolPassword");
+        if (!id.equals(njustId()) || id.isEmpty()) edit.putBoolean("gradesForLogin", false);
         if (id.isEmpty()) edit.remove("njustId");
         else edit.putString("njustId", id);
         boolean saved = true;
@@ -227,12 +228,21 @@ public class Prefs {
         return sp.getString("grades", null);
     }
 
-    public void setGrades(String v) {
-        if (v == null || v.isEmpty()) {
-            sp.edit().remove("grades").apply();
+    // 只关联当前登录，清除登录或切换账号即解除关联，不另外保存学号。
+    boolean gradesFor(String account) {
+        return !account.isEmpty() && account.equals(njustId())
+                && sp.getBoolean("gradesForLogin", account.equals(studentId()));
+    }
+
+    void setGrades(String json, String account) {
+        SharedPreferences.Editor edit = sp.edit();
+        if (json == null || json.isEmpty()) {
+            edit.remove("grades").remove("gradesForLogin");
         } else {
-            sp.edit().putString("grades", v).apply();
+            edit.putString("grades", json).putBoolean("gradesForLogin",
+                    !account.isEmpty() && account.equals(njustId()));
         }
+        edit.apply();
     }
 
     /** 上次同步时抓到的页面文本，排查解析问题时用 */

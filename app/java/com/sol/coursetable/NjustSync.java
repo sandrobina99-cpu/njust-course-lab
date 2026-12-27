@@ -15,6 +15,8 @@ import java.util.List;
 final class NjustSync {
 
     static final class SyncResult {
+        final String account;
+        SyncResult(String account) { this.account = account; }
         ScheduleJson.Data schedule;
         final List<Exam> exams = new ArrayList<>();
         final List<Grade> grades = new ArrayList<>();
@@ -41,7 +43,7 @@ final class NjustSync {
     private final int defaultWeeks;
     private final Listener listener;
 
-    private SyncResult result = new SyncResult();
+    private SyncResult result;
     private final List<NjustPages.Link> links = new ArrayList<>();
     private List<NjustPages.Link> candidates = new ArrayList<>();
     private int task;
@@ -54,6 +56,7 @@ final class NjustSync {
         this.web = web;
         this.handler = handler;
         this.username = username == null ? "" : username;
+        this.result = new SyncResult(this.username);
         this.defaultWeeks = defaultWeeks <= 0 ? 20 : defaultWeeks;
         this.listener = listener;
     }
@@ -213,7 +216,7 @@ final class NjustSync {
 
     /** 每次手动补读只保存本页，避免重写上一页的课表、考试或成绩。 */
     boolean readPage(JSONObject page) {
-        result = new SyncResult();
+        result = new SyncResult(username);
         lastPageText = page.optString("text", "");
         result.pageText = lastPageText;
 
