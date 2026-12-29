@@ -7,11 +7,14 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.webkit.CookieManager;
 import android.webkit.WebView;
+import android.webkit.WebChromeClient;
+import android.webkit.JsResult;
+import android.widget.Toast;
 
 /**
  * 登录之后在后台读取课表、考试安排和成绩，读完直接写进本机并发通知。
@@ -22,9 +25,6 @@ public class NjustSyncService extends Service {
     static final String ACTION_DONE = "com.sol.coursetable.SYNC_DONE";
     static final String EXTRA_SUMMARY = "summary";
 
-    private static final String EXTRA_USER = "user";
-    private static final String EXTRA_WEEKS = "weeks";
-
     private static final String CHANNEL_PROGRESS = "school_sync";
     private static final String CHANNEL_DONE = "school_sync_done";
     private static final int NOTIF_PROGRESS = 4101;
@@ -34,6 +34,47 @@ public class NjustSyncService extends Service {
 
     private static volatile boolean running;
 
+    // 仅在同一进程的主线程交接当前页面。Intent 中不传页面、Cookie 和密码。
+    private static final class Transfer implements Runnable {
+        final WebView page;
+        final String user;
+        final int weeks;
+        final String rememberAfterLogin;
+        final Handler expiry = new Handler(Looper.getMainLooper());
+
+        Transfer(WebView page, String user, int weeks, String rememberAfterLogin) {
+            this.page = page;
+            this.user = user;
+            this.weeks = weeks;
+            this.rememberAfterLogin = rememberAfterLogin;
+        }
+
+        @Override public void run() {
+            if (pending != this) return;
+            pending = null;
+            page.stopLoading();
+            page.destroy();
+        }
+    }
+
+    private static Transfer pending;
+    private String rememberAfterLogin;
+
+    static void takeOver(Context context, String username, int weeks, WebView page, String remember) {
+        if (isRunning()) throw new IllegalStateException("已有同步任务");
+        Transfer transfer = new Transfer(page, username, weeks, remember);
+        pending = transfer;
+        try {
+            if (context.startForegroundService(new Intent(context, NjustSyncService.class)) == null) {
+                throw new IllegalStateException("无法启动后台同步");
+            }
+            transfer.expiry.postDelayed(transfer, 15000);
+        } catch (RuntimeException error) {
+            pending = null;
+            throw error;
+        }
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
     private NjustSync sync;
@@ -42,19 +83,8 @@ public class NjustSyncService extends Service {
     private boolean finished;
     private LoginWatcher watcher;
 
-    static void start(Context context, String username, int weeks) {
-        Intent intent = new Intent(context, NjustSyncService.class);
-        intent.putExtra(EXTRA_USER, username);
-        intent.putExtra(EXTRA_WEEKS, weeks);
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
-    }
-
     static boolean isRunning() {
-        return running;
+        return running || pending != null;
     }
 
     @Override
@@ -67,11 +97,27 @@ public class NjustSyncService extends Service {
         startForeground(NOTIF_PROGRESS, progressNotification("正在连接研究生系统…"));
         handler.postDelayed(() -> fail("同步超时，请重新打开「同步研究生系统」"), OVERALL_TIMEOUT);
 
-        String user = intent == null ? "" : intent.getStringExtra(EXTRA_USER);
-        int weeks = intent == null ? 20 : intent.getIntExtra(EXTRA_WEEKS, 20);
-
-        web = new WebView(getApplicationContext());
-        NjustPages.configure(web);
+        Transfer transfer = pending;
+        if (transfer == null) {
+            fail("登录页面已失效，请重新同步");
+            return START_NOT_STICKY;
+        }
+        pending = null;
+        transfer.expiry.removeCallbacks(transfer);
+        web = transfer.page;
+        String user = transfer.user;
+        int weeks = transfer.weeks;
+        rememberAfterLogin = transfer.rememberAfterLogin;
+        update("正在后台检测登录状态…");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                result.confirm();
+                if (!reading && message != null && message.contains("验证码")) {
+                    fail("验证码未通过，请重新打开同步页面");
+                }
+                return true;
+            }
+        });
         sync = new NjustSync(web, handler, user, weeks, new NjustSync.Listener() {
             @Override
             public void onStatus(String text) {
@@ -87,14 +133,23 @@ public class NjustSyncService extends Service {
             if (finished || reading || web == null) return;
             if (state == NjustLogin.State.HOME) {
                 reading = true;
+                CookieManager.getInstance().flush();
+                if (rememberAfterLogin != null) {
+                    if (!new Prefs(this).saveLogin(user, rememberAfterLogin)) {
+                        Toast.makeText(this, "设备无法加密保存密码，仅用于本次登录", Toast.LENGTH_SHORT).show();
+                    }
+                    rememberAfterLogin = null;
+                }
+                update("已登录，正在读取系统菜单…");
                 sync.start();
             } else if (state == NjustLogin.State.FORM || state == NjustLogin.State.CAPTCHA_ERROR) {
-                fail("登录状态已失效，请重新打开「同步研究生系统」");
+                fail(state == NjustLogin.State.CAPTCHA_ERROR ? "验证码未通过，请重新登录"
+                        : "登录尚未完成或已失效，请重新打开「同步研究生系统」");
             } else {
                 fail("无法识别系统首页，请检查网络或使用「手动补读」");
             }
         });
-        web.loadUrl(NjustPages.LOGIN_URL);
+        watcher.continueInBackground();
         return START_NOT_STICKY;
     }
 
@@ -132,12 +187,14 @@ public class NjustSyncService extends Service {
     public void onDestroy() {
         running = false;
         finished = true;
+        rememberAfterLogin = null;
         if (watcher != null) watcher.stop();
         handler.removeCallbacksAndMessages(null);
         if (sync != null) sync.cancel();
         if (web != null) {
             web.stopLoading();
             web.setWebViewClient(null);
+            web.setWebChromeClient(null);
             web.destroy();
             web = null;
         }

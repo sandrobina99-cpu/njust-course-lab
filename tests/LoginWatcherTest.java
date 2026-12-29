@@ -48,21 +48,27 @@ public final class LoginWatcherTest implements LoginWatcher.Driver {
     }
 
     public static void main(String[] args) {
+        if (args.length == 1 && args[0].equals("--script")) {
+            System.out.print(NjustLogin.SCRIPT);
+            return;
+        }
         LoginWatcherTest ui = new LoginWatcherTest(true);
-        for (int i = 0; i < 25; i++) ui.answer(FORM);
+        for (int i = 0; i < 50; i++) ui.answer(FORM);
         ui.answer(CAPTCHA_ERROR);
         require(ui.now > 18000 && !ui.events.contains(TIMEOUT));
         // 表单消失，首页异步加入菜单，没有任何新的导航回调。
+        long submitted = ui.now;
         ui.answer(PENDING);
         ui.answer(PENDING);
         ui.answer(HOME);
+        require(ui.now - submitted < 1000);
         ui.watcher.ready();
         ui.response.accept(HOME);
         ui.done(HOME);
         require(ui.events.stream().filter(s -> s == HOME).count() == 1);
 
         LoginWatcherTest slow = new LoginWatcherTest(true);
-        for (int i = 0; i < 30 && !slow.tasks.isEmpty(); i++) {
+        for (int i = 0; i < 55 && !slow.tasks.isEmpty(); i++) {
             slow.next();
             if (!slow.tasks.isEmpty()) slow.response.accept(PENDING);
         }
@@ -92,6 +98,12 @@ public final class LoginWatcherTest implements LoginWatcher.Driver {
         nav.watcher.ready();
         require(nav.tasks.isEmpty());
 
+        LoginWatcherTest noReady = new LoginWatcherTest(true);
+        noReady.watcher.started();
+        noReady.answer(HOME);
+        noReady.done(HOME);
+        require(noReady.now < 1000);
+
         LoginWatcherTest background = new LoginWatcherTest(false);
         background.answer(FORM);
         background.answer(PENDING);
@@ -103,7 +115,20 @@ public final class LoginWatcherTest implements LoginWatcher.Driver {
         expired.answer(FORM);
         expired.done(FORM);
 
+        LoginWatcherTest transferred = new LoginWatcherTest(false);
+        transferred.watcher.continueInBackground();
+        for (int i = 0; i < 6; i++) transferred.answer(FORM);
+        transferred.answer(PENDING);
+        transferred.answer(HOME);
+        transferred.done(HOME);
+        require(transferred.events.size() == 1);
+        LoginWatcherTest incorrect = new LoginWatcherTest(false);
+        incorrect.watcher.continueInBackground();
+        incorrect.answer(CAPTCHA_ERROR);
+        incorrect.done(CAPTCHA_ERROR);
+
         String origin = NjustLogin.ORIGIN;
+        require(NjustLogin.official(origin + "/Default.aspx?section=a|b"));
         require(NjustLogin.classify(origin + "/", "\"home\"") == HOME);
         require(NjustLogin.classify(origin + "/Default.aspx", null) == PENDING);
         require(NjustLogin.classify(origin + "/loging.aspx", "null") == PENDING);

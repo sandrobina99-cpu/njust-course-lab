@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.MutableContextWrapper;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
@@ -20,6 +21,7 @@ import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -54,6 +56,9 @@ final class NjustImporter {
     private NjustSync sync;
     private TextView statusView;
     private TextView loginButton;
+    private TextView background;
+    private CheckBox backgroundAfterLogin;
+    private MutableContextWrapper webContext;
     private LinearLayout header;
     private LinearLayout manualBar;
 
@@ -91,10 +96,11 @@ final class NjustImporter {
     }
 
     interface SessionCallback {
-        void onResult(boolean loggedIn);
+        // 仅在服务接手已验证的页面后返回 true，其余情况由探测器销毁页面。
+        boolean onResult(WebView verifiedPage);
     }
 
-    /** 用已保存的登录状态静默探一次：还登录着就返回 true，不用再输验证码。 */
+    /** 用已保存的登录状态静默探一次，未登录则交回 null。 */
     static void probeSession(Activity activity, SessionCallback callback) {
         new SessionProbe(activity, callback).start();
     }
@@ -115,7 +121,7 @@ final class NjustImporter {
         }
 
         void start() {
-            web = new WebView(activity);
+            web = new WebView(activity.getApplicationContext());
             NjustPages.configure(web);
             watcher = NjustPages.watchLogin(web, false, TIMEOUT, state -> finish(state == NjustLogin.State.HOME));
             web.loadUrl(NjustPages.LOGIN_URL);
@@ -127,13 +133,13 @@ final class NjustImporter {
             watcher.stop();
             handler.post(() -> {
                 handler.removeCallbacksAndMessages(null);
-                if (web != null) {
-                    web.stopLoading();
-                    web.setWebViewClient(null);
-                    web.destroy();
-                    web = null;
+                WebView page = web;
+                web = null;
+                page.setWebViewClient(new android.webkit.WebViewClient());
+                if (!callback.onResult(loggedIn ? page : null)) {
+                    page.stopLoading();
+                    page.destroy();
                 }
-                callback.onResult(loggedIn);
             });
         }
     }
@@ -200,12 +206,28 @@ final class NjustImporter {
         statusView.setTextColor(C_SUB);
         statusView.setPadding(dp(14), dp(2), dp(14), dp(8));
         statusView.setText("正在加载登录页…");
-        header.addView(statusView);
+        LinearLayout statusRow = new LinearLayout(activity);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(0, 0, dp(8), dp(3));
+        statusRow.addView(statusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        backgroundAfterLogin = new CheckBox(activity);
+        backgroundAfterLogin.setText("登录后转后台");
+        backgroundAfterLogin.setTextColor(C_TEXT);
+        backgroundAfterLogin.setTextSize(13f);
+        backgroundAfterLogin.setButtonTintList(android.content.res.ColorStateList.valueOf(C_ACCENT));
+        backgroundAfterLogin.setVisibility(View.GONE);
+        statusRow.addView(backgroundAfterLogin);
+        background = textButton("后台检测", true);
+        background.setVisibility(View.GONE);
+        background.setOnClickListener(v -> transferPage());
+        statusRow.addView(background);
+        header.addView(statusRow);
 
         column.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        web = new WebView(activity);
+        webContext = new MutableContextWrapper(activity);
+        web = new WebView(webContext);
         NjustPages.configure(web);
         attachClients(web);
         sync = new NjustSync(web, handler, username, defaultWeeks, new NjustSync.Listener() {
@@ -332,8 +354,17 @@ final class NjustImporter {
     private void loginState(NjustLogin.State state) {
         if (!isAlive()) return;
         reload.setVisibility(View.GONE);
-        if (state != NjustLogin.State.FORM && state != NjustLogin.State.CAPTCHA_ERROR) {
-            setLoginVisible(false);
+        boolean form = state == NjustLogin.State.FORM || state == NjustLogin.State.CAPTCHA_ERROR;
+        if (!form) setLoginVisible(false);
+        boolean canTransfer = !manualMode && !loggedIn && !form && state != NjustLogin.State.HOME
+                && state != NjustLogin.State.LOAD_ERROR && NjustLogin.official(web.getUrl())
+                && (state != NjustLogin.State.LOADING || enteredLogin);
+        backgroundAfterLogin.setVisibility(!manualMode && form ? View.VISIBLE : View.GONE);
+        background.setVisibility(canTransfer ? View.VISIBLE : View.GONE);
+        if (canTransfer && enteredLogin && backgroundAfterLogin.isChecked()) {
+            backgroundAfterLogin.setChecked(false);
+            handler.post(this::transferPage);
+            return;
         }
         loadError = state == NjustLogin.State.LOAD_ERROR;
         switch (state) {
@@ -374,7 +405,8 @@ final class NjustImporter {
                 reload.setText(loadError ? "刷新" : "重新检测");
                 reload.setVisibility(View.VISIBLE);
                 setStatus(loadError ? "加载失败，请检查网络后点“刷新”"
-                        : "未识别到系统首页。若已登录，请打开课表后点“重新检测”");
+                        : canTransfer ? "尚未识别首页，可转后台检测，或打开课表后点“重新检测”"
+                        : "尚未识别首页，请打开课表后点“重新检测”");
                 break;
         }
     }
@@ -384,8 +416,8 @@ final class NjustImporter {
         loggedIn = true;
         fillDone = true;
         setLoginVisible(false);
-        CookieManager.getInstance().flush();
-        if (enteredLogin && hasBothCredentials()) {
+        if (manualMode) CookieManager.getInstance().flush();
+        if (manualMode && enteredLogin && hasBothCredentials()) {
             // 用户取消或验证失败时不写入本次输入。
             if (!new Prefs(activity).saveLogin(username, remember ? password : "")) {
                 toast("设备无法加密保存密码，仅用于本次登录");
@@ -400,22 +432,39 @@ final class NjustImporter {
             return;
         }
 
+        transferPage();
+    }
+
+    private void transferPage() {
+        if (manualMode || !isAlive() || !NjustLogin.official(web.getUrl())) return;
         if (NjustSyncService.isRunning()) {
             closing = true;
             toast("后台正在同步");
             closeSoon();
             return;
         }
+        String saveAfterLogin = enteredLogin && hasBothCredentials() ? (remember ? password : "") : null;
         try {
-            NjustSyncService.start(activity, username, defaultWeeks);
-        } catch (Exception e) {
-            // 启动失败：留在页面，允许手动补读
-            setManualVisible(true);
-            setStatus("后台同步启动失败，可点「读取本页」手动读取");
+            NjustSyncService.takeOver(activity, username, defaultWeeks, web, saveAfterLogin);
+        } catch (RuntimeException unavailable) {
+            if (loggedIn) {
+                setManualVisible(true);
+                setStatus("后台启动失败，可点「读取本页」手动读取");
+            } else {
+                setStatus("后台启动失败，请留在本页继续检测");
+                watcher.retry();
+            }
             return;
         }
+        // 服务的 onStartCommand 也在主线程，下一次消息循环才会接手。
         closing = true;
-        toast("登录成功，正在后台同步");
+        watcher.stop();
+        web.setWebViewClient(new android.webkit.WebViewClient());
+        web.setWebChromeClient(null);
+        if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
+        webContext.setBaseContext(activity.getApplicationContext());
+        web = null; // 交接后由服务负责销毁，关闭窗口不能打断尚未完成的登录。
+        toast(loggedIn ? "登录成功，正在后台同步" : "已转入后台检测，登录成功后自动同步");
         closeSoon();
     }
 

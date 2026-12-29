@@ -16,9 +16,10 @@ final class LoginWatcher {
     private final long timeoutMs;
     private final Runnable timeout = () -> complete(NjustLogin.State.TIMEOUT);
     private final Runnable check = this::probe;
-    private int generation;
+    private int generation, pendingCount, formChecks;
+    private boolean transferred;
     private boolean armed, stopped;
-    private boolean formSeen, resumeOnNavigation;
+    private boolean resumeOnNavigation;
 
     LoginWatcher(Driver driver, boolean interactive, long timeoutMs, Consumer<NjustLogin.State> listener) {
         this.driver = driver;
@@ -44,8 +45,9 @@ final class LoginWatcher {
         stopped = false;
         resumeOnNavigation = false;
         generation++;
-        formSeen = false;
-        driver.remove(check);
+        formChecks = pendingCount = 0;
+        // 部分 WebView 在框架仍加载时迟迟不发 ready 回调。
+        schedule(900);
         arm();
         if (interactive) listener.accept(NjustLogin.State.LOADING);
     }
@@ -53,19 +55,25 @@ final class LoginWatcher {
     void ready() {
         if (stopped) return;
         generation++;
-        schedule(400);
+        schedule(100);
     }
 
     void failed() {
         complete(NjustLogin.State.LOAD_ERROR);
     }
 
+    // 同一 WebView 转到服务后可能不再触发页面加载事件，直接检查当前文档。
+    void continueInBackground() {
+        transferred = true;
+        retry();
+    }
+
     void retry() {
         stop();
         stopped = false;
-        formSeen = false;
+        formChecks = pendingCount = 0;
         arm();
-        ready();
+        schedule(0);
     }
 
     void stop() {
@@ -93,18 +101,18 @@ final class LoginWatcher {
             if (result == NjustLogin.State.HOME) {
                 complete(result);
             } else if (result == NjustLogin.State.PENDING) {
-                formSeen = false;
-                schedule(850);
+                formChecks = 0;
+                schedule(pendingCount++ < 8 ? 230 : 600);
                 if (interactive) listener.accept(result);
             } else if (interactive) {
+                pendingCount = 0;
                 driver.remove(timeout);
                 armed = false;
-                schedule(1200);
+                schedule(450);
                 listener.accept(result);
-            } else if (!formSeen) {
-                // 自动跳转期间登录表单可能一闪而过，先确认一次。
-                formSeen = true;
-                schedule(700);
+            } else if (result == NjustLogin.State.FORM && ++formChecks < (transferred ? 12 : 2)) {
+                // 正在提交的登录表单可暂时保留在原页面，等待异步验证结果。
+                schedule(350);
             } else {
                 complete(result);
             }

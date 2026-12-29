@@ -86,11 +86,26 @@ final class NjustSync {
     void start() {
         if (running || cancelled) return;
         running = true;
-        // 菜单框架可能还没加载完，稍等一下再收集链接
-        handler.postDelayed(() -> collectLinks(() -> {
+        collectMenu(0);
+    }
+
+    // 菜单已就绪就直接读取，异步加载的框架最多再等 1.2 秒。
+    private void collectMenu(int attempt) {
+        collectLinks(() -> {
+            if (cancelled) return;
+            boolean schedule = false, exam = false, grade = false;
+            for (NjustPages.Link link : links) {
+                schedule |= link.text.contains("课表");
+                exam |= link.text.contains("考试");
+                grade |= link.text.contains("成绩");
+            }
+            if (attempt < 3 && !(schedule && exam && grade)) {
+                handler.postDelayed(() -> collectMenu(attempt + 1), 400);
+                return;
+            }
             task = NjustPages.TASK_SCHEDULE;
             nextTask();
-        }), 1200);
+        });
     }
 
     private void nextTask() {

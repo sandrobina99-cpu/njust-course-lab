@@ -13,7 +13,13 @@ final class NjustLogin {
     static boolean official(String url) {
         if (url == null) return false;
         try {
-            URI uri = URI.create(url);
+            // ASP.NET 跳转参数可能含未转义字符。来源只取 scheme 和 authority。
+            int end = url.length();
+            for (char separator : new char[]{'/', '?', '#'}) {
+                int pos = url.indexOf(separator, 8);
+                if (pos >= 0) end = Math.min(end, pos);
+            }
+            URI uri = URI.create(url.substring(0, end));
             return "https".equalsIgnoreCase(uri.getScheme())
                     && "gsmis.njust.edu.cn".equalsIgnoreCase(uri.getHost())
                     && uri.getRawUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443);
@@ -46,10 +52,11 @@ final class NjustLogin {
             + "for(var n=el;n&&n.nodeType===1;n=n.parentElement){"
             + "var s=w.getComputedStyle(n);if(n.hidden||s.display==='none'||s.visibility==='hidden')return false;}"
             + "return true;}"
-            + "var ds=docs(),menu=false,exit=false,student=false,features=0;"
-            + "for(var k=0;k<ds.length;k++){var d=ds[k];"
-            + "var text=(d.body?(typeof d.body.innerText==='string'?d.body.innerText:d.body.textContent||''):'').replace(/\\s+/g,'');"
+            + "var ds=docs(),menu=false,exit=false,student=false,features=0,nav=[];"
+            + "for(var k=0;k<ds.length;k++){try{var d=ds[k];"
             + "if(k&&d.defaultView&&d.defaultView.frameElement&&!visible(d.defaultView.frameElement))continue;"
+            + "var text=(d.body?(typeof d.body.innerText==='string'?d.body.innerText:d.body.textContent||''):'').replace(/\\s+/g,'');"
+            + "nav.push(text.slice(0,12000));"
             + "var p=d.getElementById('PassWord')||d.querySelector('input[type=password]');"
             + "if(visible(p)&&(d.getElementById('UserName')||d.getElementById('ValidateCode')"
             + "||d.getElementById('btLogin')||/登录|登陆/.test(text))){"
@@ -68,6 +75,13 @@ final class NjustLogin {
             + "if(/课表查询|个人课表|学期课表/.test(text)&&/成绩查询|考试安排/.test(text))menu=true;"
             + "if(/安全退出|退出系统|退出登录/.test(text)&&/个人信息|修改密码|欢迎您|我的课表/.test(text))exit=true;"
             + "if(/\\/gstudent\\//i.test(d.location.pathname)&&d.querySelector('table')"
-            + "&&/星期一|课程名称|课程编号/.test(text))student=true;}"
+            + "&&/星期一|课程名称|课程编号/.test(text))student=true;"
+            + "}catch(e){continue;}}"
+            // 首页的顶栏和侧栏常分布在不同 frame，文字也可能在 span 或表格中。
+            + "var all=nav.join('');"
+            + "var header=/首页[|｜·]*培养[|｜·]*学位[|｜·]*其他[|｜·]*研工[|｜·]*退出/.test(all);"
+            + "var sidebar=/培养管理/.test(all)&&/课务管理/.test(all)"
+            + "&&/学期注册信息管理|个人基本信息管理|培养计划信息查询|必修环节|中期考核/.test(all);"
+            + "if(header||sidebar||(/课务管理/.test(all)&&/研工[|｜·]*退出/.test(all)))menu=true;"
             + "return menu||exit||student||(features&(features-1))?'home':'pending';})()";
 }

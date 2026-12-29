@@ -23,3 +23,6 @@ javac -encoding UTF-8 -cp "$jar" -d "$work" "$src"/{Grade,GradeBook,GradeHtmlPar
 java -cp "$work:$jar" com.sol.coursetable.GradeBookTest
 javac -encoding UTF-8 -d "$work" "$src"/{NjustLogin,LoginWatcher}.java tests/LoginWatcherTest.java
 java -cp "$work" com.sol.coursetable.LoginWatcherTest
+if command -v node >/dev/null; then
+  java -cp "$work" com.sol.coursetable.LoginWatcherTest --script | node tests/LoginPageTest.js
+fi

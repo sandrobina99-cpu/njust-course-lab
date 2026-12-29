@@ -1441,8 +1441,9 @@ public class MainActivity extends Activity {
         profileList.removeAllViews();
         profileList.addView(pageTitle("设置"));
 
-        LinearLayout sync = glassCard(GlassSurface.FEATURE);
-        sync.setForeground(ripple(22));
+        LinearLayout syncCard = glassCard(GlassSurface.FEATURE);
+        LinearLayout sync = new LinearLayout(this);
+        sync.setBackground(ripple(22));
         sync.setOnClickListener(v -> showNjustSync(false));
         sync.setOrientation(LinearLayout.HORIZONTAL);
         sync.setGravity(Gravity.CENTER_VERTICAL);
@@ -1463,7 +1464,26 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(dp(42), dp(42));
         refreshLp.rightMargin = dp(16);
         sync.addView(refresh, refreshLp);
-        profileList.addView(sync, cardLp());
+        addSettingRow(syncCard, sync);
+
+        LinearLayout portal = new LinearLayout(this);
+        portal.setGravity(Gravity.CENTER_VERTICAL);
+        portal.setPadding(dp(17), 0, dp(6), dp(2));
+        TextView domain = new TextView(this);
+        domain.setText(Uri.parse(NjustPages.LOGIN_URL).getHost());
+        domain.setTextColor(C_SUB);
+        domain.setTextSize(13f);
+        portal.addView(domain, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView copy = textButton("复制网址", true);
+        copy.setMinHeight(dp(48));
+        copy.setGravity(Gravity.CENTER);
+        copy.setOnClickListener(v -> {
+            if (!copyToClipboard(NjustPages.LOGIN_URL)) toast("无法访问剪贴板");
+            else if (Build.VERSION.SDK_INT < 33) toast("已复制研究生系统网址");
+        });
+        portal.addView(copy);
+        addSettingRow(syncCard, portal);
+        profileList.addView(syncCard, cardLp());
 
         LinearLayout settings = card();
         addSettingRow(settings, toggleRow("显示非本周课程", prefs.showNonCurrent(), on -> {
@@ -2181,15 +2201,15 @@ public class MainActivity extends Activity {
         }
         njustProbing = true;
         toast("正在检查登录状态…");
-        NjustImporter.probeSession(this, loggedIn -> {
+        NjustImporter.probeSession(this, verifiedPage -> {
             njustProbing = false;
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed()) return false;
             if (!resumed) {
                 deferredLogin = true;
                 deferredManual = manual;
-                return;
+                return false;
             }
-            if (!loggedIn) {
+            if (verifiedPage == null) {
                 String password = prefs.njustPass();
                 if (password.isEmpty()) showNjustCredentials(manual);
                 else NjustImporter.login(this, prefs.njustId(), password, prefs.totalWeeks(), manual, true);
@@ -2197,12 +2217,14 @@ public class MainActivity extends Activity {
                 NjustImporter.startManual(this, prefs.njustId(), "", prefs.totalWeeks());
             } else {
                 try {
-                    NjustSyncService.start(this, prefs.njustId(), prefs.totalWeeks());
+                    NjustSyncService.takeOver(this, prefs.njustId(), prefs.totalWeeks(), verifiedPage, null);
                     toast("正在后台同步");
+                    return true;
                 } catch (RuntimeException unavailable) {
                     toast("无法启动后台同步，请使用手动补读");
                 }
             }
+            return false;
         });
     }
 
@@ -2800,9 +2822,11 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void copyToClipboard(String text) {
+    private boolean copyToClipboard(String text) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("课表", text));
+        if (cm == null) return false;
+        cm.setPrimaryClip(ClipData.newPlainText("课表", text));
+        return true;
     }
 
     private CharSequence clipboardText() {
