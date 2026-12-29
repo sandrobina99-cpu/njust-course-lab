@@ -92,6 +92,24 @@ final class NjustPages {
             @Override public void remove(Runnable task) { timer.removeCallbacks(task); }
         }, interactive, timeoutMs, listener);
         web.setWebViewClient(new WebViewClient() {
+            private int upgrades;
+
+            private boolean upgrade(WebView view, String url) {
+                String secure = NjustLogin.secureRedirect(url);
+                if (secure == null) return false;
+                if (++upgrades > 2) {
+                    watcher.failed();
+                    return true;
+                }
+                view.loadUrl(secure);
+                return true;
+            }
+
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return request.isForMainFrame() && "GET".equalsIgnoreCase(request.getMethod())
+                        && upgrade(view, request.getUrl().toString());
+            }
+
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
                 watcher.started();
             }
@@ -100,7 +118,13 @@ final class NjustPages {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 // 单页登录可能已用 replaceState 改写地址，探测时再核对当前来源。
-                if (NjustLogin.official(view.getUrl())) watcher.ready();
+                if (NjustLogin.official(view.getUrl())) {
+                    if (view.getUrl().equals(url)) upgrades = 0;
+                    watcher.ready();
+                } else if (url != null && url.equals(view.getUrl())) {
+                    // 部分 WebView 只对最终地址发出完成回调。
+                    upgrade(view, url);
+                }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                                   WebResourceError error) {
@@ -168,37 +192,23 @@ final class NjustPages {
     private static int score(int t, Link link) {
         String text = link.text;
         String href = link.href == null ? "" : link.href;
-        if (HtmlTables.containsAny(text, "退出", "注销", "登录", "首页", "密码", "帮助")) return 0;
+        if (HtmlTables.containsAny(text, "退出", "注销", "登录", "首页", "密码", "帮助",
+                "注册", "报名", "申请", "录入", "修改", "复核", "异议", "公告", "通知", "须知",
+                "违纪", "补考", "选课", "删除", "提交")) return 0;
 
+        // 不能只凭“查询”或“信息”命中。侧栏的注册、培养计划等栏目也有这些字。
         if (t == TASK_SCHEDULE) {
-            int s = 0;
-            if (text.contains("课表")) s += 5;
-            if (href.contains("StuCourseWeekQuery")) s += 5;
-            if (href.contains("StuCourseQuery")) s += 3;
-            if (text.contains("课程") && text.contains("查询")) s += 2;
-            return s;
+            if (text.contains("学期课表")) return 10;
+            if (href.contains("StuCourseWeekQuery")) return 8;
+            if (href.contains("StuCourseQuery")) return 7;
+            return text.contains("课表") ? 5 : 0;
         }
-
         if (t == TASK_EXAM) {
-            int s = 0;
-            if (text.contains("考试")) s += 3;
-            if (HtmlTables.containsAny(text, "安排", "查询", "信息", "时间")) s += 3;
-            if (href.toLowerCase().contains("exam")) s += 2;
-            if (HtmlTables.containsAny(text, "报名", "申请", "公告", "通知", "须知", "违纪", "补考")) {
-                s -= 8;
-            }
-            return s;
+            if (text.contains("学期考试") || href.contains("CourseTestInfo")) return 10;
+            return text.contains("考试") && HtmlTables.containsAny(text, "安排", "查询", "信息", "时间") ? 5 : 0;
         }
-
-        int s = 0;
-        if (text.contains("成绩")) s += 3;
-        if (HtmlTables.containsAny(text, "查询", "信息", "单", "课程")) s += 3;
-        String lower = href.toLowerCase();
-        if (lower.contains("score") || lower.contains("grade")) s += 2;
-        if (HtmlTables.containsAny(text, "录入", "修改", "申请", "复核", "公告", "通知", "异议")) {
-            s -= 8;
-        }
-        return s;
+        if (text.contains("课程成绩") || href.contains("StudentScoreQuery")) return 10;
+        return text.contains("成绩") && HtmlTables.containsAny(text, "查询", "信息", "单", "个人") ? 5 : 0;
     }
 
     static void navigate(WebView web, final Link link, final NavListener listener) {
@@ -245,14 +255,16 @@ final class NjustPages {
                     + "if(d.text&&d.text.length>10)out.push(d);}"
                     + "return out;}"
                     + NjustLogin.DOCS
-                    + "var ds=docs(),doc=document,tables=[];"
-                    + "for(var i=1;i<ds.length;i++){try{var f=ds[i].defaultView.frameElement;"
-                    + "if(f&&(/^PageFrame$/i.test(f.id)||/^PageFrame$/i.test(f.name))){doc=ds[i];break;}"
+                    + "var ds=docs(),doc=document,tables=[],target=-1;"
+                    + "for(var i=0;i<ds.length;i++){try{var f=ds[i].defaultView.frameElement;"
+                    + "if(/\\/(StuCourse(Week)?Query|CourseTestInfo|StudentScoreQuery)[.]aspx$/i.test(ds[i].location.pathname)){"
+                    + "doc=ds[i];target=/StuCourse/i.test(doc.location.pathname)?0:/CourseTestInfo/i.test(doc.location.pathname)?1:2;break;}"
+                    + "if(f&&(/^PageFrame$/i.test(f.id)||/^PageFrame$/i.test(f.name)))doc=ds[i];"
                     + "}catch(e){}}"
                     + "tables=collect(doc);"
-                    + "for(var k=0;k<ds.length&&!tables.length;k++){if(ds[k]===doc)continue;"
+                    + "for(var k=0;k<ds.length&&target<0&&!tables.length;k++){if(ds[k]===doc)continue;"
                     + "var found=collect(ds[k]);if(found.length){tables=found;doc=ds[k];}}"
-                    + "return {url:location.href,title:doc.title,"
+                    + "return {url:location.href,title:doc.title,target:target,loading:doc.readyState==='loading',"
                     + "text:(doc.body?txt(doc.body):'').substring(0,30000),"
                     + "tables:tables};})()";
 

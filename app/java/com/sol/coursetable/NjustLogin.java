@@ -1,6 +1,7 @@
 package com.sol.coursetable;
 
-import java.net.URI;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** 登录探测只返回页面状态，不传回账号、正文、地址参数或 Cookie。 */
 final class NjustLogin {
@@ -10,22 +11,21 @@ final class NjustLogin {
 
     private NjustLogin() {}
 
+    // 只匹配学校主机和默认端口，不解析可能含未转义字符的 ASP.NET 查询串。
+    private static final Pattern HTTPS = Pattern.compile(
+            "^" + Pattern.quote(ORIGIN) + "(?::443)?(?=[/?#]|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTTP = Pattern.compile(
+            "^" + Pattern.quote("http://gsmis.njust.edu.cn") + "(?::80)?(?=[/?#]|$)", Pattern.CASE_INSENSITIVE);
+
     static boolean official(String url) {
-        if (url == null) return false;
-        try {
-            // ASP.NET 跳转参数可能含未转义字符。来源只取 scheme 和 authority。
-            int end = url.length();
-            for (char separator : new char[]{'/', '?', '#'}) {
-                int pos = url.indexOf(separator, 8);
-                if (pos >= 0) end = Math.min(end, pos);
-            }
-            URI uri = URI.create(url.substring(0, end));
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && "gsmis.njust.edu.cn".equalsIgnoreCase(uri.getHost())
-                    && uri.getRawUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+        return url != null && HTTPS.matcher(url).find();
+    }
+
+    // 学校登录成功后可能跳转到同一主机的 HTTP 首页。只升级地址，不放宽凭据填充限制。
+    static String secureRedirect(String url) {
+        if (url == null) return null;
+        Matcher match = HTTP.matcher(url);
+        return match.find() ? ORIGIN + url.substring(match.end()) : null;
     }
 
     static State classify(String url, String result) {

@@ -129,6 +129,15 @@ public final class LoginWatcherTest implements LoginWatcher.Driver {
 
         String origin = NjustLogin.ORIGIN;
         require(NjustLogin.official(origin + "/Default.aspx?section=a|b"));
+        String legacy = "http://gsmis.njust.edu.cn";
+        String path = "/Default.aspx?section=a|b&tab=1#menu";
+        require((origin + path).equals(NjustLogin.secureRedirect(legacy + path)));
+        require((origin + path).equals(NjustLogin.secureRedirect(legacy + ":80" + path)));
+        require(NjustLogin.official(origin + ":443" + path));
+        for (String skip : new String[]{origin, legacy + ".example/", legacy + "@example.org/",
+                legacy + ":8888/", "http://example.org/", "about:blank", null}) {
+            require(NjustLogin.secureRedirect(skip) == null);
+        }
         require(NjustLogin.classify(origin + "/", "\"home\"") == HOME);
         require(NjustLogin.classify(origin + "/Default.aspx", null) == PENDING);
         require(NjustLogin.classify(origin + "/loging.aspx", "null") == PENDING);

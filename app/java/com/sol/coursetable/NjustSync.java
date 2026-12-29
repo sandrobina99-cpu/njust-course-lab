@@ -89,7 +89,7 @@ final class NjustSync {
         collectMenu(0);
     }
 
-    // 菜单已就绪就直接读取，异步加载的框架最多再等 1.2 秒。
+    // 菜单已就绪就直接读取，首页框架比菜单先出现，慢速加载时最多重试约 12 秒。
     private void collectMenu(int attempt) {
         collectLinks(() -> {
             if (cancelled) return;
@@ -99,7 +99,7 @@ final class NjustSync {
                 exam |= link.text.contains("考试");
                 grade |= link.text.contains("成绩");
             }
-            if (attempt < 3 && !(schedule && exam && grade)) {
+            if (attempt < 30 && !(schedule && exam && grade)) {
                 handler.postDelayed(() -> collectMenu(attempt + 1), 400);
                 return;
             }
@@ -143,7 +143,7 @@ final class NjustSync {
                 tryCandidate();
                 return;
             }
-            handler.postDelayed(() -> extractFor(task, 1), 2000);
+            handler.postDelayed(() -> extractFor(task, 1), 800);
         });
     }
 
@@ -157,7 +157,10 @@ final class NjustSync {
             } catch (Exception e) {
                 page = null;
             }
-            if (page == null) {
+            // 点击菜单后旧框架可能仍在，不能用上一项的表格填入当前任务。
+            int target = page == null ? -1 : page.optInt("target", -1);
+            if (page == null || page.optBoolean("loading") || (target >= 0 && target != t)
+                    || page.optJSONArray("tables") == null || page.optJSONArray("tables").length() == 0) {
                 retryOrNext(t, attempt);
                 return;
             }
@@ -172,8 +175,8 @@ final class NjustSync {
     }
 
     private void retryOrNext(int t, int attempt) {
-        if (attempt < 2) {
-            handler.postDelayed(() -> extractFor(t, attempt + 1), 1500);
+        if (attempt < 16) {
+            handler.postDelayed(() -> extractFor(t, attempt + 1), 750);
         } else {
             tryCandidate();
         }

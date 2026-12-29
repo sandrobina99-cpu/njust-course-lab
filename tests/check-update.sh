@@ -26,3 +26,10 @@ java -cp "$work" com.sol.coursetable.LoginWatcherTest
 if command -v node >/dev/null; then
   java -cp "$work" com.sol.coursetable.LoginWatcherTest --script | node tests/LoginPageTest.js
 fi
+sdk="${ANDROID_SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}}"
+platform="$(ls -1 "$sdk/platforms" 2>/dev/null | sort -V | tail -1 || true)"
+api="${ANDROID_JAR:-$sdk/platforms/$platform/android.jar}"
+if [ -f "$api" ]; then
+  javac -encoding UTF-8 -cp "$work:$jar:$api" -d "$work" "$src/NjustPages.java" tests/SchoolMenuTest.java
+  java -cp "$work:$jar:$api" com.sol.coursetable.SchoolMenuTest
+fi
