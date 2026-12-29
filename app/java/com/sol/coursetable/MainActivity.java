@@ -1212,6 +1212,14 @@ public class MainActivity extends Activity {
         score.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         right.addView(score);
 
+        if (!g.classRank.isEmpty()) {
+            TextView rank = new TextView(this);
+            rank.setText(g.rankLabel());
+            rank.setTextColor(C_ACCENT);
+            rank.setTextSize(11.5f);
+            rank.setPadding(dp(8), dp(3), 0, 0);
+            right.addView(rank);
+        }
         if (!g.gpa.isEmpty()) {
             TextView gpa = new TextView(this);
             gpa.setText("绩点 " + g.gpa);
@@ -1367,6 +1375,7 @@ public class MainActivity extends Activity {
                 .setTitle("成绩统计")
                 .setMessage("加权平均学分绩 = 各门成绩与学分乘积之和 ÷ 对应学分之和。只计入有正学分的百分制成绩。\n\n"
                         + "平均分按百分制成绩直接求平均，包含 0 分。优秀、合格等文字成绩仅展示。累计统计按所有课程计算。\n\n"
+                        + "班级排名来自学校公布的单科成绩。斜线后的数字是班级人数。学校未提供排名时不显示，排名不参与均分计算。\n\n"
                         + "2 至 7 月默认春季学期，8 月至次年 1 月默认秋季学期。只有学期代码时，1 对应秋季，2 对应春季，按最近已开始的对应学期归类。其余未标明学期的成绩单列。")
                 .setPositiveButton("知道了", null);
         if (!grades.isEmpty()) info.setNeutralButton("清空成绩", (d, w) ->

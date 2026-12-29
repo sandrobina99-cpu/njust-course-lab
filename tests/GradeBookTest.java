@@ -21,6 +21,7 @@ public final class GradeBookTest {
     private static int passed;
 
     public static void main(String[] args) throws Exception {
+        parsesCourseRanks();
         resolvesSemesterCodes();
         normalizesTermAliasesAndKeepsUnknown();
         derivesCurrentTermFromDate();
@@ -49,6 +50,56 @@ public final class GradeBookTest {
         parsesLooseTableWithGroupAndSummary();
         keepsJsonRoundTripCompatible();
         System.out.println("GradeBookTest: " + passed + " 项断言全部通过");
+    }
+
+    private static List<Grade> parseGrades(JSONArray... tables) {
+        JSONArray all = new JSONArray();
+        for (JSONArray rows : tables) all.put(table(rows));
+        return GradeHtmlParser.parse(new JSONObject().put("text", "成绩查询").put("tables", all));
+    }
+
+    private static void parsesCourseRanks() {
+        JSONArray rows = new JSONArray().put(row("课程名称", "学期", "学分", "班级成绩排名", "成绩", "专业排名", "班级人数"))
+                .put(row("示例甲", "1", "3", "第 3 名", "98", "30", "42人"))
+                .put(row("示例乙", "1", "1", "并列第１名", "97", "7", ""))
+                .put(row("示例丙", "2", "2", "２ ／ ３０", "良好", "9", ""))
+                .put(row("示例丁", "2", "1", "待公布", "", "5", "52"));
+        List<Grade> grades = parseGrades(rows);
+        assertEquals(4, grades.size(), "班级排名解析数量");
+        assertEquals("98", grades.get(0).score, "成绩排名不能代替成绩");
+        LocalDate date = LocalDate.of(2026, 12, 25);
+        List<Grade> saved = Grade.parse(Grade.toJson(GradeBook.resolveTerms(grades, empty(), date)));
+        GradeBook book = new GradeBook(saved, date);
+        assertEquals("班级排名 3/42", book.courses(AUTUMN_26).get(0).rankLabel(), "名次与人数分列，持久化后可展示");
+        assertEquals("班级并列第 1 名", saved.get(1).rankLabel(), "并列名次");
+        assertEquals("2/30", book.courses(SPRING_25).get(0).classRank, "学期分离、全角数字");
+        assertEquals("", saved.get(3).rankLabel(), "未公布不显示");
+        assertClose(97.75, book.overall.weighted, "排名不参与加权");
+        assertClose(97.50, book.overall.average, "排名不参与平均");
+        for (String invalid : Arrays.asList("", "-", "—", "0", "0/32", "37/36", "12%", "未排名", "无")) {
+            JSONArray bad = new JSONArray().put(row("课程名称", "成绩", "班级排名")).put(row("示例", "85", invalid));
+            assertEquals("", parseGrades(bad).get(0).rankLabel(), "忽略缺失或无效排名 " + invalid);
+        }
+        JSONArray doubleHeader = new JSONArray()
+                .put(new JSONArray().put(cell("课程名称", 2, 1)).put(cell("成绩", 2, 1)).put(cell("排名", 1, 2)))
+                .put(row("班级", "年级")).put(row("示例", "86", "3", "20"));
+        assertEquals("班级第 3 名", parseGrades(doubleHeader).get(0).rankLabel(), "双层表头区分班级与年级");
+        JSONArray inScore = new JSONArray().put(row("课程名称", "总评成绩")).put(row("示例", "86.5（班级排名：6/39）"));
+        Grade inline = parseGrades(inScore).get(0);
+        assertEquals("6/39", inline.classRank, "带标签的同格排名");
+        assertClose(86.5, inline.scoreValue(), "同格排名保留原成绩");
+        JSONArray ranks = new JSONArray().put(row("课程名称", "班级成绩名次", "班级人数"))
+                .put(row("示例", "5", "42")).put(row("示例二", "8", "48"));
+        assertEquals(0, parseGrades(ranks).size(), "只有排名不能当作成绩");
+        JSONArray old = new JSONArray().put(row("课程名称", "成绩", "年级排名", "专业名次"))
+                .put(row("示例", "85", "3", "1"));
+        assertEquals("", parseGrades(old).get(0).classRank, "忽略年级和专业排名");
+        JSONArray more = new JSONArray().put(row("课程名称", "成绩", "教学班名次"))
+                .put(row("示例", "85", "第4名（共35人）"));
+        List<Grade> merged = parseGrades(old, more);
+        assertEquals(1, merged.size(), "同一门课不能重复统计");
+        assertEquals("4/35", merged.get(0).classRank, "保留带名次的同一门课");
+        assertEquals("", Grade.parse("[{\"name\":\"示例\",\"score\":\"85\"}]").get(0).rankLabel(), "旧缓存");
     }
 
     private static void resolvesSemesterCodes() throws Exception {

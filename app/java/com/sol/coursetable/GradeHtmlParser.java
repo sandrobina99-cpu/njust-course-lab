@@ -5,9 +5,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -19,9 +20,9 @@ import java.util.regex.Pattern;
 final class GradeHtmlParser {
 
     private static final String[] SCORE_KEYS = {"总评成绩", "总成绩", "总评", "成绩", "分数"};
-    private static final String[] SCORE_EXCLUDE = {"平时", "期末", "期中", "绩点", "排名", "查询", "录入"};
+    private static final String[] SCORE_EXCLUDE = {"平时", "期末", "期中", "绩点", "排名", "名次", "排位", "查询", "录入"};
     private static final String[] CREDIT_KEYS = {"学分"};
-    private static final String[] CREDIT_EXCLUDE = {"绩点"};
+    private static final String[] CREDIT_EXCLUDE = {"绩点", "排名", "名次", "排位"};
     private static final String[] GPA_KEYS = {"绩点"};
     private static final String[] TERM_KEYS = {"学期", "学年"};
     private static final String[] TYPE_KEYS = {"课程性质", "课程类别", "性质", "类别", "类型"};
@@ -33,6 +34,18 @@ final class GradeHtmlParser {
             Pattern.compile("\\d{4}\\s*[-–—－/]\\s*\\d{4}");
     private static final Pattern YEAR_ONLY =
             Pattern.compile("^\\d{4}\\s*年(?:度)?$");
+
+    private static final Pattern CLASS_RANK_HEADER = Pattern.compile(
+            "(?:教学班级?|课程班级?|班级|班内|班上|班)(?:成绩)?(?:排名|名次|排位)"
+            + "|(?:排名|名次|排位)\\((?:教学班|班级|班内)\\)");
+    private static final Pattern CLASS_SIZE_HEADER = Pattern.compile(
+            "(?:教学班级?|课程班级?|班级|班内|班)(?:总)?人数");
+    private static final Pattern INLINE_RANK = Pattern.compile(
+            "([0-9]{1,3}(?:[.][0-9]+)?)分?[,;\\[(]?(?:教学班|班级|班内)(?:排名|名次|排位):?(.+?)[\\])]?");
+    private static final Pattern RANK_VALUE = Pattern.compile(
+            "(?:班级排名:?|班级名次:?)?(并列)?第?([0-9]{1,5})(?:名|位)?"
+            + "(?:(?:/共?|,?共|\\(共?)([0-9]{1,5})(?:人|名)?\\)?)?");
+    private static final Pattern SIZE_VALUE = Pattern.compile("共?([0-9]{1,5})人?");
 
     private GradeHtmlParser() {
     }
@@ -51,7 +64,8 @@ final class GradeHtmlParser {
             List<List<String>> grid = HtmlTables.matrix(table);
             if (grid.size() < 2) continue;
             String caption = table.optString("caption", "");
-            if (!parseTable(grid, out, looksLikeTerm(caption) ? caption : "") && gradePage) {
+            if (!parseTable(grid, out, looksLikeTerm(caption) ? caption : "") && gradePage
+                    && !hasRankHeader(grid)) {
                 parseLoose(grid, out);
             }
         }
@@ -63,21 +77,45 @@ final class GradeHtmlParser {
         int headerRow = HtmlTables.bestHeaderRow(grid, GradeHtmlParser::headerScore);
         if (headerRow < 0) return false;
 
-        List<String> header = grid.get(headerRow);
+        List<String> header = new ArrayList<>(grid.get(headerRow));
+        for (int c = 0; c < header.size(); c++) {
+            String label = compact(cell(header, c));
+            String sub = compact(HtmlTables.at(grid, headerRow + 1, c));
+            if (label.matches("排名|名次|排位") && sub.matches("班级|教学班|专业|年级|学院")) {
+                label = sub + label;
+            } else if (label.matches("班级|教学班|班级排名|教学班排名") && sub.matches("名次|排名|人数|总人数")) {
+                label = "班级" + sub;
+            }
+            header.set(c, label);
+        }
         int nameCol = HtmlTables.courseNameColumn(header);
         int scoreCol = HtmlTables.columnOf(header, SCORE_KEYS, SCORE_EXCLUDE);
         if (nameCol < 0 || scoreCol < 0) return false;
 
         int creditCol = HtmlTables.columnOf(header, CREDIT_KEYS, CREDIT_EXCLUDE);
-        int gpaCol = HtmlTables.columnOf(header, GPA_KEYS, null);
+        int gpaCol = HtmlTables.columnOf(header, GPA_KEYS, new String[]{"排名", "名次", "排位"});
         int typeCol = HtmlTables.columnOf(header, TYPE_KEYS, null);
+
+        int rankCol = -1, sizeCol = -1, genericRank = -1;
+        for (int c = 0; c < header.size(); c++) {
+            String h = header.get(c);
+            if (CLASS_RANK_HEADER.matcher(h).find() && !HtmlTables.containsAny(h, "专业", "年级", "学院", "百分")) {
+                rankCol = c;
+            } else if (CLASS_SIZE_HEADER.matcher(h).matches()) {
+                sizeCol = c;
+            } else if (h.matches("排名|名次|排位")) {
+                genericRank = c;
+            }
+        }
+        // 没有明确范围的名次，只有同表提供班级人数时才按班级展示。
+        if (rankCol < 0 && sizeCol >= 0) rankCol = genericRank;
 
         int mergedTermCol = -1;
         int yearCol = -1;
         int termCol = -1;
         for (int c = 0; c < header.size(); c++) {
             String h = header.get(c);
-            if (h == null || h.isEmpty()) continue;
+            if (h == null || h.isEmpty() || c == rankCol || c == sizeCol) continue;
             boolean hasYear = h.contains("学年") || h.equals("年度") || h.equals("开课年度");
             boolean hasTerm = h.contains("学期");
             if (hasYear && hasTerm) {
@@ -109,16 +147,55 @@ final class GradeHtmlParser {
             String name = HtmlTables.at(grid, r, nameCol);
             if (name.isEmpty() || isHeaderLike(name)) continue;
 
+            String score = HtmlTables.at(grid, r, scoreCol);
+            String rank = classRank(cell(row, rankCol), cell(row, sizeCol));
+            // 有些页面把带标签的排名附在分数后面。保留原有百分制分数用于统计。
+            Matcher inline = INLINE_RANK.matcher(compact(score));
+            if (inline.matches()) {
+                score = inline.group(1);
+                if (rank.isEmpty()) rank = classRank(inline.group(2), cell(row, sizeCol));
+            }
             String rowTerm = termAt(row, mergedTermCol, yearCol, termCol);
             String term = GradeBook.termInGroup(rowTerm, groupTerm);
             out.add(new Grade(name, term,
                     HtmlTables.at(grid, r, creditCol),
-                    HtmlTables.at(grid, r, scoreCol),
-                    HtmlTables.at(grid, r, gpaCol),
-                    HtmlTables.at(grid, r, typeCol)));
+                    score, HtmlTables.at(grid, r, gpaCol),
+                    HtmlTables.at(grid, r, typeCol), rank));
             found = true;
         }
         return found;
+    }
+
+    private static String compact(String value) {
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .replaceAll("\\s+", "");
+    }
+
+    private static String classRank(String value, String size) {
+        if (value.isEmpty()) return "";
+        Matcher rank = RANK_VALUE.matcher(compact(value));
+        if (!rank.matches()) return "";
+        int position = Integer.parseInt(rank.group(2));
+        if (position == 0) return "";
+        String total = rank.group(3);
+        if (total == null && !size.isEmpty()) {
+            Matcher count = SIZE_VALUE.matcher(compact(size));
+            if (count.matches()) total = count.group(1);
+        }
+        String result = (rank.group(1) == null ? "" : "并列") + position;
+        if (total == null) return result;
+        int count = Integer.parseInt(total);
+        return count < position ? "" : result + "/" + count;
+    }
+
+    // 排名汇总表中的名次和人数不能被无表头模式当作分数。
+    private static boolean hasRankHeader(List<List<String>> grid) {
+        for (int i = 0; i < Math.min(8, grid.size()); i++) {
+            for (String h : grid.get(i)) {
+                if (h != null && HtmlTables.containsAny(compact(h), "排名", "名次", "排位")) return true;
+            }
+        }
+        return false;
     }
 
     private static String termAt(List<String> row, int mergedCol, int yearCol, int termCol) {
@@ -287,7 +364,13 @@ final class GradeHtmlParser {
     }
 
     private static void dedupe(List<Grade> list) {
-        Set<List<String>> seen = new HashSet<>();
-        list.removeIf(g -> !seen.add(Arrays.asList(g.name, GradeBook.normalize(g.term), g.score)));
+        Map<List<String>, Grade> seen = new LinkedHashMap<>();
+        for (Grade g : list) {
+            List<String> key = Arrays.asList(g.name, GradeBook.normalize(g.term), g.score);
+            Grade old = seen.get(key);
+            if (old == null || (old.classRank.isEmpty() && !g.classRank.isEmpty())) seen.put(key, g);
+        }
+        list.clear();
+        list.addAll(seen.values());
     }
 }
