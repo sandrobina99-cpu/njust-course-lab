@@ -1,8 +1,14 @@
 package com.sol.coursetable;
 
+import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -11,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * 研究生系统页面的公共部分：WebView 配置、注入脚本、菜单链接收集和入口打分。
@@ -18,7 +25,7 @@ import java.util.Set;
  */
 final class NjustPages {
 
-    static final String LOGIN_URL = "https://gsmis.njust.edu.cn/";
+    static final String LOGIN_URL = NjustLogin.ORIGIN + "/";
     static final String WEEK_URL =
             "https://gsmis.njust.edu.cn/Gstudent/Course/StuCourseWeekQuery.aspx";
     static final String LIST_URL =
@@ -66,6 +73,41 @@ final class NjustPages {
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(view, true);
+    }
+
+    static LoginWatcher watchLogin(WebView web, boolean interactive, long timeoutMs,
+                                   Consumer<NjustLogin.State> listener) {
+        Handler timer = new Handler(Looper.getMainLooper());
+        LoginWatcher watcher = new LoginWatcher(new LoginWatcher.Driver() {
+            @Override public void probe(Consumer<NjustLogin.State> callback) {
+                String url = web.getUrl();
+                if (!NjustLogin.official(url)) {
+                    callback.accept(NjustLogin.State.PENDING);
+                    return;
+                }
+                web.evaluateJavascript(NjustLogin.SCRIPT,
+                        result -> callback.accept(NjustLogin.classify(url, result)));
+            }
+            @Override public void post(Runnable task, long delay) { timer.postDelayed(task, delay); }
+            @Override public void remove(Runnable task) { timer.removeCallbacks(task); }
+        }, interactive, timeoutMs, listener);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
+                watcher.started();
+            }
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (url != null && url.equals(view.getUrl())) watcher.ready();
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                // 单页登录可能已用 replaceState 改写地址，探测时再核对当前来源。
+                if (NjustLogin.official(view.getUrl())) watcher.ready();
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request,
+                                                  WebResourceError error) {
+                if (request != null && request.isForMainFrame()) watcher.failed();
+            }
+        });
+        return watcher;
     }
 
     static void collectLinks(WebView web, final List<Link> out, final Runnable after) {
@@ -182,26 +224,6 @@ final class NjustPages {
         return s == null ? "" : s.replaceAll("\\s+", "");
     }
 
-    static boolean looksLikeHome(JSONObject page, String url) {
-        String actual = page.optString("url", url);
-        if (actual == null || !actual.startsWith(LOGIN_URL) || page.optBoolean("login", false)) return false;
-        if (page.optBoolean("menu", false)) return true;
-        String path = android.net.Uri.parse(actual).getLastPathSegment();
-        return "Default.aspx".equalsIgnoreCase(path) || "loging.aspx".equalsIgnoreCase(path);
-    }
-
-    // ------------------------------------------------------------------ 注入脚本
-
-    static final String PROBE_JS =
-            "(function(){"
-                    + "var u=document.getElementById('UserName');"
-                    + "var p=document.getElementById('PassWord');"
-                    + "var c=document.getElementById('ValidateCode');"
-                    + "var menu=document.getElementById('MenuFrame')||document.getElementById('PageFrame');"
-                    + "var text=document.body?document.body.innerText:'';"
-                    + "return {login:!!(u&&p&&c),menu:!!menu,title:document.title,"
-                    + "url:location.href,text:text.substring(0,30000)};})()";
-
     /** 优先读内容框架，没有表格时再扫一遍所有同源框架。 */
     static final String EXTRACT_JS =
             "(function(){"
@@ -222,17 +244,16 @@ final class NjustPages {
                     + "for(var i=0;i<ts.length;i++){var d=tableData(ts[i]);"
                     + "if(d.text&&d.text.length>10)out.push(d);}"
                     + "return out;}"
-                    + "var doc=document,tables=[];"
-                    + "try{var pf=document.getElementById('PageFrame');"
-                    + "if(pf&&pf.contentDocument&&pf.contentDocument.body)doc=pf.contentDocument;}catch(e){}"
+                    + NjustLogin.DOCS
+                    + "var ds=docs(),doc=document,tables=[];"
+                    + "for(var i=1;i<ds.length;i++){try{var f=ds[i].defaultView.frameElement;"
+                    + "if(f&&(/^PageFrame$/i.test(f.id)||/^PageFrame$/i.test(f.name))){doc=ds[i];break;}"
+                    + "}catch(e){}}"
                     + "tables=collect(doc);"
-                    + "if(tables.length===0){"
-                    + "try{var fs=document.querySelectorAll('iframe,frame');"
-                    + "for(var i=0;i<fs.length&&tables.length===0;i++){"
-                    + "try{var d=fs[i].contentDocument;"
-                    + "if(d&&d.body){tables=collect(d);doc=d;}}catch(e){}}}catch(e){}}"
+                    + "for(var k=0;k<ds.length&&!tables.length;k++){if(ds[k]===doc)continue;"
+                    + "var found=collect(ds[k]);if(found.length){tables=found;doc=ds[k];}}"
                     + "return {url:location.href,title:doc.title,"
-                    + "text:(doc.body?doc.body.innerText:'').substring(0,30000),"
+                    + "text:(doc.body?txt(doc.body):'').substring(0,30000),"
                     + "tables:tables};})()";
 
     /** 收集主文档和所有同源框架里的链接，供自动定位入口和手动选择页面用。 */
@@ -249,19 +270,13 @@ final class NjustPages {
                     + "if(!t||t.length>30)continue;"
                     + "var key=t;if(seen[key])continue;seen[key]=1;"
                     + "out.push({t:t,h:h});}}"
-                    + "scan(document);"
-                    + "try{var fs=document.querySelectorAll('iframe,frame');"
-                    + "for(var i=0;i<fs.length;i++){"
-                    + "try{scan(fs[i].contentDocument);}catch(e){}}}catch(e){}"
+                    + NjustLogin.DOCS
+                    + "var ds=docs();for(var i=0;i<ds.length;i++)scan(ds[i]);"
                     + "return out;})()";
 
     /** 先按文字点菜单（兼容 __doPostBack），再退回到直接改框架地址。 */
     static final String NAV_BODY =
-            "function docs(){var out=[document];"
-                    + "try{var fs=document.querySelectorAll('iframe,frame');"
-                    + "for(var i=0;i<fs.length;i++){"
-                    + "try{var d=fs[i].contentDocument;if(d)out.push(d);}catch(e){}}}catch(e){}"
-                    + "return out;}"
+            NjustLogin.DOCS
                     + "if(T){var ds=docs();"
                     + "for(var k=0;k<ds.length;k++){"
                     + "var as=ds[k].querySelectorAll('a');"
@@ -269,7 +284,7 @@ final class NjustPages {
                     + "var t=(as[i].innerText||as[i].textContent||'').replace(/\\s+/g,'');"
                     + "if(t===T){as[i].click();return 'click';}}}}"
                     + "if(H&&H.indexOf('javascript:')!==0){"
-                    + "try{var f=document.getElementById('PageFrame');"
+                    + "try{var f=document.querySelector('#PageFrame,frame[name=PageFrame],iframe[name=PageFrame]');"
                     + "if(f){f.src=H;return 'frame';}}catch(e){}"
                     + "location.href=H;return 'nav';}"
                     + "return 'none';";

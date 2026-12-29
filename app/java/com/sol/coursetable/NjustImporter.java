@@ -4,10 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,10 +18,7 @@ import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -47,8 +42,6 @@ final class NjustImporter {
     private static final int C_SUB = 0xFFD7E4FF;
     private static final int C_ACCENT = 0xFF71EAFF;
 
-    private static final String OFFICIAL_ORIGIN = "https://gsmis.njust.edu.cn";
-
     private final Activity activity;
     private final String username;
     private final String password;
@@ -70,7 +63,8 @@ final class NjustImporter {
     private TextView reload;
     private boolean fillDone;
     private boolean captchaError;
-    private boolean loginPollScheduled;
+    private LoginWatcher watcher;
+    private boolean loadError;
     private boolean closing;
     private boolean finished;
     private int probeToken;
@@ -107,14 +101,12 @@ final class NjustImporter {
 
     private static final class SessionProbe {
         private static final long TIMEOUT = 12 * 1000L;
-        private static final int MAX_TRIES = 6;
 
         private final Activity activity;
         private final SessionCallback callback;
         private final Handler handler = new Handler(Looper.getMainLooper());
         private WebView web;
-        private int token;
-        private int tries;
+        private LoginWatcher watcher;
         private boolean finished;
 
         SessionProbe(Activity activity, SessionCallback callback) {
@@ -125,53 +117,14 @@ final class NjustImporter {
         void start() {
             web = new WebView(activity);
             NjustPages.configure(web);
-            web.setWebViewClient(new WebViewClient() {
-                @Override
-                public void onPageFinished(WebView view, String url) {
-                    if (finished) return;
-                    final int t = ++token;
-                    handler.postDelayed(() -> {
-                        if (!finished && t == token) probe(url);
-                    }, 600);
-                }
-            });
-            handler.postDelayed(() -> finish(false), TIMEOUT);
+            watcher = NjustPages.watchLogin(web, false, TIMEOUT, state -> finish(state == NjustLogin.State.HOME));
             web.loadUrl(NjustPages.LOGIN_URL);
-        }
-
-        private void probe(String url) {
-            if (finished || web == null) return;
-            web.evaluateJavascript(NjustPages.PROBE_JS, value -> {
-                if (finished || web == null) return;
-                JSONObject page;
-                try {
-                    page = new JSONObject(value);
-                } catch (Exception e) {
-                    page = null;
-                }
-                if (page != null && page.optBoolean("login", false)) {
-                    finish(false);
-                    return;
-                }
-                if (page != null && NjustPages.looksLikeHome(page, url)) {
-                    finish(true);
-                    return;
-                }
-                if (++tries < MAX_TRIES) {
-                    final int t = ++token;
-                    handler.postDelayed(() -> {
-                        if (!finished && t == token) probe(url);
-                    }, 1200);
-                } else {
-                    finish(false);
-                }
-            });
         }
 
         private void finish(boolean loggedIn) {
             if (finished) return;
             finished = true;
-            token++;
+            watcher.stop();
             handler.post(() -> {
                 handler.removeCallbacksAndMessages(null);
                 if (web != null) {
@@ -224,7 +177,11 @@ final class NjustImporter {
         reload = textButton("刷新", false);
         reload.setVisibility(View.GONE);
         reload.setOnClickListener(v -> {
-            if (web != null && !finished) web.reload();
+            if (!isAlive()) return;
+            reload.setVisibility(View.GONE);
+            setStatus("正在重新检测…");
+            watcher.retry();
+            if (loadError) web.reload();
         });
         topBar.addView(reload);
 
@@ -333,43 +290,7 @@ final class NjustImporter {
     }
 
     private void attachClients(WebView view) {
-        view.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageStarted(WebView v, String url, Bitmap favicon) {
-                if (finished || closing || v != web) return;
-                probeToken++;
-                reload.setVisibility(View.GONE);
-                fillDone = false;
-                captchaError = false;
-                loginPollScheduled = false;
-                if (url != null && url.contains("ReLogin")) {
-                    loggedIn = false;
-                    setManualVisible(false);
-                }
-                if (!loggedIn) setStatus("正在加载…");
-            }
-
-            @Override
-            public void onPageFinished(WebView v, String url) {
-                if (finished || v != web) return;
-                loginPollScheduled = false;
-                final int token = ++probeToken;
-                handler.postDelayed(() -> {
-                    if (!isAlive() || token != probeToken) return;
-                    probe(url);
-                }, 550);
-            }
-
-            @Override
-            public void onReceivedError(WebView v, WebResourceRequest request,
-                                        WebResourceError error) {
-                if (finished || v != web) return;
-                if (request != null && request.isForMainFrame()) {
-                    reload.setVisibility(View.VISIBLE);
-                    setStatus("加载失败，请检查网络后点“刷新”");
-                }
-            }
-        });
+        watcher = NjustPages.watchLogin(view, true, 18000L, this::loginState);
 
         view.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -408,60 +329,54 @@ final class NjustImporter {
         return !username.isEmpty() && !password.isEmpty();
     }
 
-    private void probe(String url) {
+    private void loginState(NjustLogin.State state) {
         if (!isAlive()) return;
-        WebView view = web;
-        final int token = probeToken;
-        view.evaluateJavascript(NjustPages.PROBE_JS, value -> {
-            if (!isAlive() || token != probeToken) return;
-            try {
-                if (value == null || value.equals("null") || value.isEmpty()) {
-                    setStatus("等待页面加载…");
-                    return;
-                }
-                JSONObject page = new JSONObject(value);
-                String text = page.optString("text", "");
-
-                if (page.optBoolean("login", false)) {
-                    loggedIn = false;
-                    enteredLogin = isOfficialOrigin(view.getUrl());
-                    setLoginVisible(enteredLogin);
-                    setManualVisible(false);
-                    boolean error = looksLikeCaptchaError(text);
-                    if (error && !captchaError) fillDone = false;
-                    captchaError = error;
-                    if (enteredLogin && !fillDone && hasCredentials()) fillLoginForm();
-                    if (error) {
-                        setStatus("验证码不正确，请重新输入 4 位验证码");
-                    } else if (enteredLogin && hasBothCredentials()) {
-                        setStatus("请核对账号，输入验证码后点“登录”");
-                    } else {
-                        setStatus("请填写账号、密码和验证码后点“登录”");
-                    }
-                    // 兼容 UpdatePanel 异步登录：页面不一定触发 onPageFinished，轮询探测
-                    if (!loginPollScheduled) {
-                        loginPollScheduled = true;
-                        handler.postDelayed(() -> {
-                            if (token != probeToken) return;
-                            loginPollScheduled = false;
-                            if (isAlive() && !loggedIn) probe(url);
-                        }, 1600);
-                    }
-                    return;
-                }
-
-                if (loggedIn) return;
-
-                if (NjustPages.looksLikeHome(page, view.getUrl())) {
-                    onLoggedIn();
+        reload.setVisibility(View.GONE);
+        if (state != NjustLogin.State.FORM && state != NjustLogin.State.CAPTCHA_ERROR) {
+            setLoginVisible(false);
+        }
+        loadError = state == NjustLogin.State.LOAD_ERROR;
+        switch (state) {
+            case LOADING:
+                probeToken++;
+                fillDone = false;
+                captchaError = false;
+                if (!loggedIn) setStatus("正在加载…");
+                break;
+            case FORM:
+            case CAPTCHA_ERROR:
+                loggedIn = false;
+                enteredLogin = NjustLogin.official(web.getUrl());
+                setLoginVisible(enteredLogin);
+                setManualVisible(false);
+                boolean error = state == NjustLogin.State.CAPTCHA_ERROR;
+                if (error && !captchaError) fillDone = false;
+                captchaError = error;
+                if (enteredLogin && !fillDone && hasCredentials()) fillLoginForm();
+                if (error) {
+                    setStatus("验证码不正确，请重新输入 4 位验证码");
+                } else if (enteredLogin && hasBothCredentials()) {
+                    setStatus("请核对账号，输入验证码后点“登录”");
                 } else {
-                    reload.setVisibility(View.VISIBLE);
-                    setStatus("等待登录完成…");
+                    setStatus("请填写账号、密码和验证码后点“登录”");
                 }
-            } catch (Exception e) {
-                setStatus("等待页面加载…");
-            }
-        });
+                break;
+            case HOME:
+                if (loggedIn) setStatus("已登录，可点「读取本页」或「选择页面」");
+                else onLoggedIn();
+                break;
+            case PENDING:
+                if (!loggedIn) setStatus("正在识别研究生系统页面…");
+                break;
+            case TIMEOUT:
+            case LOAD_ERROR:
+                if (loggedIn && !loadError) return;
+                reload.setText(loadError ? "刷新" : "重新检测");
+                reload.setVisibility(View.VISIBLE);
+                setStatus(loadError ? "加载失败，请检查网络后点“刷新”"
+                        : "未识别到系统首页。若已登录，请打开课表后点“重新检测”");
+                break;
+        }
     }
 
     private void onLoggedIn() {
@@ -513,11 +428,11 @@ final class NjustImporter {
     private void fillLoginForm() {
         if (!isAlive()) return;
         final WebView view = web;
-        if (view == null || !isOfficialOrigin(view.getUrl())) return;
+        if (view == null || !NjustLogin.official(view.getUrl())) return;
         String user = username.isEmpty() ? "\"\"" : quote(username);
         String pass = password.isEmpty() ? "\"\"" : quote(password);
         String js = "(function(){"
-                + "if(location.origin!=='" + OFFICIAL_ORIGIN + "')return false;"
+                + "if(location.origin!=='" + NjustLogin.ORIGIN + "')return false;"
                 + "if(location.protocol!=='https:'||location.hostname!=='gsmis.njust.edu.cn'"
                 + "||(location.port&&location.port!=='443'))return false;"
                 + "var u=document.getElementById('UserName');"
@@ -542,19 +457,6 @@ final class NjustImporter {
 
     private static String quote(String text) {
         return JSONObject.quote(text);
-    }
-
-    private static boolean isOfficialOrigin(String url) {
-        if (url == null) return false;
-        try {
-            Uri uri = Uri.parse(url);
-            int port = uri.getPort();
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && "gsmis.njust.edu.cn".equalsIgnoreCase(uri.getHost())
-                    && (port == -1 || port == 443);
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     // ------------------------------------------------------------------ 手动补读
@@ -617,12 +519,6 @@ final class NjustImporter {
 
     // ------------------------------------------------------------------ 杂项
 
-    private static boolean looksLikeCaptchaError(String text) {
-        if (text == null) return false;
-        return text.contains("验证码") && (text.contains("错误") || text.contains("不正确")
-                || text.contains("重新输入"));
-    }
-
     private void setStatus(String text) {
         if (!finished && statusView != null) statusView.setText(text);
     }
@@ -654,6 +550,7 @@ final class NjustImporter {
         finished = true;
         closing = true;
         probeToken++;
+        if (watcher != null) watcher.stop();
         handler.removeCallbacksAndMessages(null);
         if (sync != null) {
             NjustSync s = sync;

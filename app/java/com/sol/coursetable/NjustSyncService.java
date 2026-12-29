@@ -12,9 +12,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
-
-import org.json.JSONObject;
 
 /**
  * 登录之后在后台读取课表、考试安排和成绩，读完直接写进本机并发通知。
@@ -34,7 +31,6 @@ public class NjustSyncService extends Service {
     private static final int NOTIF_DONE = 4102;
 
     private static final long OVERALL_TIMEOUT = 4 * 60 * 1000L;
-    private static final int MAX_PROBES = 20;
 
     private static volatile boolean running;
 
@@ -44,7 +40,7 @@ public class NjustSyncService extends Service {
     private boolean started;
     private boolean reading;
     private boolean finished;
-    private int probes;
+    private LoginWatcher watcher;
 
     static void start(Context context, String username, int weeks) {
         Intent intent = new Intent(context, NjustSyncService.class);
@@ -87,43 +83,19 @@ public class NjustSyncService extends Service {
                 done(result);
             }
         });
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (finished) return;
-                handler.postDelayed(() -> probe(url), 550);
+        watcher = NjustPages.watchLogin(web, false, 30000L, state -> {
+            if (finished || reading || web == null) return;
+            if (state == NjustLogin.State.HOME) {
+                reading = true;
+                sync.start();
+            } else if (state == NjustLogin.State.FORM || state == NjustLogin.State.CAPTCHA_ERROR) {
+                fail("登录状态已失效，请重新打开「同步研究生系统」");
+            } else {
+                fail("无法识别系统首页，请检查网络或使用「手动补读」");
             }
         });
         web.loadUrl(NjustPages.LOGIN_URL);
-
         return START_NOT_STICKY;
-    }
-
-    private void probe(String url) {
-        if (finished || reading || web == null || sync == null) return;
-        web.evaluateJavascript(NjustPages.PROBE_JS, value -> {
-            if (finished || reading || web == null) return;
-            JSONObject page;
-            try {
-                page = new JSONObject(value);
-            } catch (Exception e) {
-                page = null;
-            }
-            if (page != null && page.optBoolean("login", false)) {
-                fail("登录状态已失效，请重新打开「同步研究生系统」");
-                return;
-            }
-            if (page != null && NjustPages.looksLikeHome(page, url)) {
-                reading = true;
-                sync.start();
-                return;
-            }
-            if (++probes < MAX_PROBES) {
-                handler.postDelayed(() -> probe(url), 1500);
-            } else {
-                fail("没能进入系统首页，请重新打开「同步研究生系统」");
-            }
-        });
     }
 
     private void done(NjustSync.SyncResult result) {
@@ -159,6 +131,8 @@ public class NjustSyncService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        finished = true;
+        if (watcher != null) watcher.stop();
         handler.removeCallbacksAndMessages(null);
         if (sync != null) sync.cancel();
         if (web != null) {

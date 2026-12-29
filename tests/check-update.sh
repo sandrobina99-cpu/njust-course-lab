@@ -21,3 +21,5 @@ java -cp "$work:$jar" com.sol.coursetable.UpdateClientTest
 src=app/java/com/sol/coursetable
 javac -encoding UTF-8 -cp "$jar" -d "$work" "$src"/{Grade,GradeBook,GradeHtmlParser,HtmlTables}.java tests/GradeBookTest.java
 java -cp "$work:$jar" com.sol.coursetable.GradeBookTest
+javac -encoding UTF-8 -d "$work" "$src"/{NjustLogin,LoginWatcher}.java tests/LoginWatcherTest.java
+java -cp "$work" com.sol.coursetable.LoginWatcherTest
