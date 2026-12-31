@@ -71,11 +71,10 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK = 41;
     private static final int REQ_AI_IMAGE = 42;
     private static final int REQ_NOTIFY = 43;
-    private static final int REQ_SAVE_APK = 44;
+    private static final int REQ_INSTALL_PERMISSION = 44;
 
-    private File pendingApk;
-    private Runnable deferredDownloadResult;
-    private boolean downloading;
+    private ReleaseInfo awaitingPermission;
+    private ApkDownload download;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -141,6 +140,10 @@ public class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException e) {
             throw new IllegalStateException(e);
         }
+        UpdateInstaller.cleanCache(this);
+        if (savedInstanceState != null) {
+            awaitingPermission = (ReleaseInfo) savedInstanceState.getSerializable("updatePermission");
+        }
         prefs = new Prefs(this);
         prefs.migrateLogin();
         lastSync = prefs.lastSync();
@@ -166,11 +169,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (deferredDownloadResult != null) {
-            Runnable result = deferredDownloadResult;
-            deferredDownloadResult = null;
-            result.run();
-        }
+        if (download != null) download.deliver();
         if (lastSync != prefs.lastSync()) refreshFromPrefs(null);
         if (deferredLogin) {
             deferredLogin = false;
@@ -212,8 +211,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (pendingApk != null) pendingApk.delete();
-        deferredDownloadResult = null;
+        if (download != null) download.cancel();
         super.onDestroy();
     }
 
@@ -238,15 +236,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_SAVE_APK) {
-            File ready = pendingApk;
-            pendingApk = null;
-            if (ready == null) {
-                toast("下载缓存已失效，请重新检查更新");
-            } else if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                saveApk(ready, data.getData());
+        if (requestCode == REQ_INSTALL_PERMISSION) {
+            ReleaseInfo release = awaitingPermission;
+            awaitingPermission = null;
+            if (release != null && getPackageManager().canRequestPackageInstalls()) {
+                requestDownload(release);
             } else {
-                ready.delete();
+                toast("未获得安装权限，已取消更新");
             }
             return;
         }
@@ -1550,7 +1546,7 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdates() {
-        if (downloading) {
+        if (download != null || awaitingPermission != null) {
             toast("正在下载安装包，请稍候");
             return;
         }
@@ -1563,7 +1559,7 @@ public class MainActivity extends Activity {
                 ReleaseInfo release = UpdateClient.latest();
                 runOnUiThread(() -> showUpdateResult(release, null));
             } catch (org.json.JSONException e) {
-                runOnUiThread(() -> showUpdateResult(null, "更新信息不完整，请前往发布页核对。"));
+                runOnUiThread(() -> showUpdateResult(null, "更新信息不完整，请稍后重试。"));
             } catch (java.net.ProtocolException e) {
                 runOnUiThread(() -> showUpdateResult(null, e.getMessage()));
             } catch (java.io.IOException | RuntimeException e) {
@@ -1584,17 +1580,17 @@ public class MainActivity extends Activity {
         long current = Build.VERSION.SDK_INT >= 28 ? installed.getLongVersionCode() : installed.versionCode;
         if (release == null) {
             dialog.setTitle("检查更新失败").setMessage(error)
-                    .setPositiveButton("前往发布页", (d, w) -> openRelease(UpdateClient.RELEASES))
+                    .setPositiveButton("重试", (d, w) -> checkForUpdates())
                     .setNegativeButton("取消", null);
         } else if (release.versionCode > current) {
             String detail = "当前版本 v" + installed.versionName;
             if (!release.notes.isEmpty()) detail += "\n\n" + release.notes;
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                detail += "\n\n首次更新请允许本应用安装软件，返回后将自动下载。";
+            }
             dialog.setTitle("发现新版本 v" + release.versionName)
-                    .setMessage(detail + "\n\n默认用系统浏览器下载。下载失败时可选「备用下载」，在应用内校验后保存。")
-                    .setPositiveButton("下载更新", (d, w) -> {
-                        if (!BrowserLauncher.open(this, release.apkUrl)) downloadApk(release);
-                    })
-                    .setNeutralButton("备用下载", (d, w) -> downloadApk(release))
+                    .setMessage(detail)
+                    .setPositiveButton("下载更新", (d, w) -> requestDownload(release))
                     .setNegativeButton("稍后", null);
         } else {
             dialog.setTitle("已是最新版本").setMessage(getString(R.string.app_name) + "  v" + installed.versionName)
@@ -1611,83 +1607,171 @@ public class MainActivity extends Activity {
         }
     }
 
-    @SuppressWarnings("deprecation")
-    private void downloadApk(ReleaseInfo release) {
-        if (downloading) return;
-        downloading = true;
-        toast("正在下载并核对安装包…");
-        new Thread(() -> {
+    private void requestDownload(ReleaseInfo release) {
+        if (download != null || awaitingPermission != null) return;
+        if (getPackageManager().canRequestPackageInstalls()) {
+            download = new ApkDownload(release);
+            download.start();
+            return;
+        }
+        awaitingPermission = release;
+        try {
+            startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())), REQ_INSTALL_PERMISSION);
+        } catch (RuntimeException unavailable) {
+            awaitingPermission = null;
+            toast("请在系统设置中允许南理课研所安装应用后重试");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (awaitingPermission != null) out.putSerializable("updatePermission", awaitingPermission);
+    }
+
+    private final class ApkDownload implements UpdateClient.Progress {
+        private final ReleaseInfo release;
+        private final AlertDialog dialog;
+        private final android.widget.ProgressBar bar;
+        private final TextView status;
+        private final Thread worker;
+        private int session = -1;
+        private long lastProgress;
+        private long completedAt;
+        private volatile File partial;
+        private volatile boolean cancelled;
+        private boolean finished;
+        private String error;
+
+        ApkDownload(ReleaseInfo release) {
+            this.release = release;
+            LinearLayout content = new LinearLayout(MainActivity.this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(dp(24), dp(16), dp(24), 0);
+            bar = new android.widget.ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setIndeterminate(true);
+            bar.setProgressTintList(ColorStateList.valueOf(C_ACCENT));
+            bar.setIndeterminateTintList(ColorStateList.valueOf(C_ACCENT));
+            content.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(10)));
+            status = new TextView(MainActivity.this);
+            status.setTextColor(C_SUB);
+            status.setTextSize(13f);
+            status.setText("正在连接 GitHub…");
+            status.setPadding(0, dp(10), 0, dp(6));
+            content.addView(status);
+            dialog = new AlertDialog.Builder(MainActivity.this, R.style.DarkDialog)
+                    .setTitle("下载更新  v" + release.versionName).setView(content)
+                    .setNegativeButton("取消下载", (d, w) -> cancel())
+                    .setOnCancelListener(d -> cancel()).create();
+            dialog.setCanceledOnTouchOutside(false);
+            worker = new Thread(this::run, "download-update");
+        }
+
+        void start() {
+            dialog.show();
+            worker.start();
+        }
+
+        void cancel() {
+            cancelled = true;
+            worker.interrupt();
+            File file = partial;
+            if (file != null) file.delete();
+            dialog.dismiss();
+            if (download == this) download = null;
+            UpdateInstaller.abandon(MainActivity.this, session);
+        }
+
+        private String size(long bytes) {
+            return android.text.format.Formatter.formatShortFileSize(MainActivity.this, bytes);
+        }
+
+        @Override public void onBytes(int received, long total) throws java.io.IOException {
+            if (cancelled) throw new java.io.InterruptedIOException();
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (received != 0 && received != total && now - lastProgress < 80) return;
+            lastProgress = now;
+            runOnUiThread(() -> {
+                if (cancelled) return;
+                if (total > 0) {
+                    int percent = (int) (received * 100L / total);
+                    bar.setIndeterminate(false);
+                    bar.setProgress(percent);
+                    status.setText(percent + "%    " + size(received) + " / " + size(total));
+                } else {
+                    status.setText("已下载 " + size(received));
+                }
+            });
+        }
+
+        private void run() {
             File file = null;
+            int id = -1;
+            String failure = null;
             try {
-                file = File.createTempFile("update-", ".apk", getCacheDir());
-                UpdateClient.download(release, file);
-                PackageManager pm = getPackageManager();
-                PackageInfo current = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
-                PackageInfo apk = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNATURES);
-                if (apk == null || !getPackageName().equals(apk.packageName)
-                        || !release.versionName.equals(apk.versionName) || apk.versionCode != release.versionCode
-                        || current.signatures == null || current.signatures.length == 0
-                        || !java.util.Arrays.equals(apk.signatures, current.signatures)) {
-                    throw new SecurityException("Invalid update");
-                }
-                File ready = file;
-                deliverDownload(ready, () -> {
-                    try {
-                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                                .addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("application/vnd.android.package-archive")
-                                .putExtra(Intent.EXTRA_TITLE, Uri.parse(release.apkUrl).getLastPathSegment()),
-                                REQ_SAVE_APK);
-                    } catch (RuntimeException e) {
-                        pendingApk = null;
-                        ready.delete();
-                        copyToClipboard(release.apkUrl);
-                        toast("无法打开文件选择器，已复制下载链接");
-                    }
+                File dir = UpdateInstaller.directory(MainActivity.this);
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException();
+                file = File.createTempFile("update-", ".apk", dir);
+                partial = file;
+                if (cancelled) return;
+                UpdateClient.download(release, file, this);
+                if (cancelled) return;
+                long bytes = file.length();
+                runOnUiThread(() -> {
+                    if (cancelled) return;
+                    completedAt = android.os.SystemClock.elapsedRealtime();
+                    bar.setIndeterminate(false);
+                    bar.setProgress(100);
+                    status.setText("100%    " + size(bytes) + "  ·  正在校验…");
                 });
-            } catch (Exception failure) {
-                if (file != null) file.delete();
-                deliverDownload(null, () -> {
-                    new AlertDialog.Builder(this, R.style.DarkDialog)
-                            .setTitle("未保存安装包")
-                            .setMessage(failure instanceof SecurityException ? "安装包版本或签名校验失败。"
-                                    : "未能从 GitHub 完整下载，请检查网络或稍后重试。")
-                            .setPositiveButton("前往发布页", (dialog, w) -> openRelease(UpdateClient.RELEASES))
-                            .setNeutralButton("复制链接", (dialog, w) -> copyToClipboard(release.apkUrl))
-                            .setNegativeButton("关闭", null).show();
-                });
-            }
-        }, "download-update").start();
-    }
-
-    // 下载期间用户可能已切到其他应用，回到前台后再打开系统文件选择器。
-    private void deliverDownload(File ready, Runnable result) {
-        runOnUiThread(() -> {
-            downloading = false;
-            if (isFinishing() || isDestroyed()) {
-                if (ready != null) ready.delete();
-                return;
-            }
-            pendingApk = ready;
-            if (resumed) result.run();
-            else deferredDownloadResult = result;
-        });
-    }
-
-    private void saveApk(File file, Uri uri) {
-        new Thread(() -> {
-            try {
-                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                    if (out == null) throw new java.io.IOException();
-                    java.nio.file.Files.copy(file.toPath(), out);
-                }
-                runOnUiThread(() -> toast("已保存，请在文件管理器中打开安装包"));
+                id = UpdateInstaller.prepare(MainActivity.this, file, release);
+            } catch (java.net.SocketTimeoutException timeout) {
+                failure = "连接 GitHub 超时，请检查网络后重试。";
+            } catch (SecurityException invalid) {
+                failure = "安装包校验未通过或系统未允许安装。";
             } catch (Exception e) {
-                runOnUiThread(() -> toast("保存失败，请检查存储空间和所选位置"));
+                failure = "更新未完成，请检查网络和可用空间后重试。";
             } finally {
-                file.delete();
+                // 系统安装器已经接收副本，或本次下载已中止。
+                if (file != null) file.delete();
+                partial = null;
             }
-        }, "save-update").start();
+            final int prepared = id;
+            final String message = failure;
+            runOnUiThread(() -> {
+                if (cancelled || isFinishing() || isDestroyed()) {
+                    UpdateInstaller.abandon(MainActivity.this, prepared);
+                    return;
+                }
+                session = prepared;
+                error = message;
+                // 小包可能瞬间完成，让用户能看到最终大小和校验状态。
+                long delay = Math.max(0, completedAt + 420 - android.os.SystemClock.elapsedRealtime());
+                bar.postDelayed(() -> {
+                    finished = true;
+                    deliver();
+                }, delay);
+            });
+        }
+
+        void deliver() {
+            if (!finished || !resumed || cancelled) return;
+            download = null;
+            dialog.dismiss();
+            if (error == null) {
+                try {
+                    UpdateInstaller.commit(MainActivity.this, session);
+                    return;
+                } catch (java.io.IOException | RuntimeException e) {
+                    UpdateInstaller.abandon(MainActivity.this, session);
+                    error = "未能打开系统安装界面，请检查安装权限。";
+                }
+            }
+            new AlertDialog.Builder(MainActivity.this, R.style.DarkDialog)
+                    .setTitle("更新失败").setMessage(error)
+                    .setPositiveButton("重试", (d, w) -> requestDownload(release))
+                    .setNegativeButton("关闭", null).show();
+        }
     }
 
     private void group(LinearLayout parent, int id, String title, String value) {

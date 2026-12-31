@@ -19,6 +19,10 @@ final class UpdateClient {
     static final String RELEASES = "https://github.com/" + REPO + "/releases/latest";
     private static final int MAX_BYTES = 512 * 1024;
 
+    interface Progress {
+        void onBytes(int received, long size) throws IOException;
+    }
+
     private UpdateClient() {}
 
     static ReleaseInfo latest() throws IOException, JSONException {
@@ -32,25 +36,31 @@ final class UpdateClient {
 
     private static ReleaseInfo fetch(URL url, boolean asset) throws IOException, JSONException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        transfer(url, asset, out, MAX_BYTES);
+        transfer(url, asset, out, MAX_BYTES, -1, null);
         return ReleaseInfo.parse(new String(out.toByteArray(), StandardCharsets.UTF_8), REPO);
     }
 
     static void download(ReleaseInfo release, File target) throws IOException {
+        download(release, target, null);
+    }
+
+    static void download(ReleaseInfo release, File target, Progress progress) throws IOException {
         URL url = redirect(new URL(RELEASES), release.apkUrl);
         try (OutputStream out = new FileOutputStream(target)) {
-            transfer(url, true, out, 16 * 1024 * 1024);
+            transfer(url, true, out, 16 * 1024 * 1024, release.apkSize, progress);
         }
     }
 
-    private static void transfer(URL url, boolean asset, OutputStream out, int limit) throws IOException {
+    private static void transfer(URL url, boolean asset, OutputStream out, int limit,
+                                 long expected, Progress progress) throws IOException {
         for (int hop = 0; hop <= 3; hop++) {
             HttpsURLConnection http = (HttpsURLConnection) url.openConnection();
             try {
                 http.setInstanceFollowRedirects(false);
                 http.setUseCaches(false);
-                http.setConnectTimeout(5000);
-                http.setReadTimeout(limit == MAX_BYTES ? 7000 : 20000);
+                http.setConnectTimeout(limit == MAX_BYTES ? 5000 : 10000);
+                http.setReadTimeout(limit == MAX_BYTES ? 7000 : 30000);
+                if (limit != MAX_BYTES) http.setRequestProperty("Accept-Encoding", "identity");
                 http.setRequestProperty("User-Agent", "NJKYS-Android");
                 if (!asset) http.setRequestProperty("Accept", "application/vnd.github+json");
                 int status = http.getResponseCode();
@@ -63,19 +73,13 @@ final class UpdateClient {
                     throw new ProtocolException("GitHub 暂时限制了访问，请稍后重试。");
                 }
                 if (status != 200) throw new ProtocolException("GitHub 暂时无法提供更新信息。");
+                long size = http.getContentEncoding() == null ? http.getContentLengthLong() : -1;
+                if (expected > 0) {
+                    if (size >= 0 && size != expected) throw new IOException("Invalid package size");
+                    size = expected;
+                }
                 try (InputStream in = http.getInputStream()) {
-                    int total = 0;
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        total += n;
-                        if (total > limit) throw new ProtocolException("更新文件超出大小限制。");
-                        out.write(buf, 0, n);
-                    }
-                    if (total == 0 || (http.getContentLengthLong() >= 0
-                            && http.getContentEncoding() == null && http.getContentLengthLong() != total)) {
-                        throw new IOException("Incomplete download");
-                    }
+                    copy(in, out, limit, size, progress);
                     return;
                 }
             } finally {
@@ -83,6 +87,23 @@ final class UpdateClient {
             }
         }
         throw new ProtocolException("更新请求重定向次数过多。");
+    }
+
+    static void copy(InputStream in, OutputStream out, int limit, long size, Progress progress)
+            throws IOException {
+        if (size > limit) throw new ProtocolException("更新文件超出大小限制。");
+        int total = 0;
+        byte[] buf = new byte[8192];
+        if (progress != null) progress.onBytes(0, size);
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > limit) throw new ProtocolException("更新文件超出大小限制。");
+            if (size >= 0 && total > size) throw new IOException("Invalid content length");
+            out.write(buf, 0, n);
+            if (progress != null) progress.onBytes(total, size);
+        }
+        if (total == 0 || (size >= 0 && size != total)) throw new IOException("Incomplete download");
     }
 
     static URL redirect(URL from, String location) throws IOException {

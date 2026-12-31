@@ -35,7 +35,7 @@ repo, tag, name = sys.argv[1:]
 url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
 data = dict(tag_name=tag, draft=False, prerelease=False,
             body=Path("release-notes.txt").read_text(encoding="utf-8").strip(),
-            assets=[dict(name=name, browser_download_url=url)])
+            assets=[dict(name=name, browser_download_url=url, size=(Path("build") / name).stat().st_size)])
 Path("build/update.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 PYTHON
 git push origin main

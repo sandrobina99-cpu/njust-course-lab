@@ -8,7 +8,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 通过严格校验的正式发布信息；只解析 GitHub 返回的 JSON，不访问网络。 */
-final class ReleaseInfo {
+final class ReleaseInfo implements java.io.Serializable {
+    private static final long serialVersionUID = 1L;
     private static final int MAX_NOTES_LENGTH = 1500;
     private static final Pattern REPO =
             Pattern.compile("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+");
@@ -21,8 +22,10 @@ final class ReleaseInfo {
     final String notes;
     final String apkUrl;
     final int versionCode;
+    final long apkSize;
 
-    private ReleaseInfo(String versionName, String notes, String apkUrl, int versionCode) {
+    private ReleaseInfo(String versionName, String notes, String apkUrl, int versionCode, long apkSize) {
+        this.apkSize = apkSize;
         this.versionName = versionName;
         this.notes = notes;
         this.apkUrl = apkUrl;
@@ -77,7 +80,7 @@ final class ReleaseInfo {
         if (!expectedUrl.equals(downloadUrl)) {
             throw new JSONException("安装包下载地址不受信任");
         }
-        return new ReleaseInfo(version, parseNotes(root), expectedUrl, candidate.code);
+        return new ReleaseInfo(version, parseNotes(root), expectedUrl, candidate.code, candidate.asset.optLong("size", -1));
     }
 
     private static void requireNotFlagged(JSONObject root, String name) throws JSONException {

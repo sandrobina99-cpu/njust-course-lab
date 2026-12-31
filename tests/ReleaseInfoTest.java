@@ -47,6 +47,10 @@ public final class ReleaseInfoTest {
         assertEquals(28, info.versionCode, "versionCode 取文件名末段");
         assertEquals("修复同步问题\n新增提醒", info.notes, "body 两端空白被 trim");
         assertEquals(URL, info.apkUrl, "apkUrl 严格等于官方下载地址");
+        assertEquals(-1L, info.apkSize, "兼容没有文件大小的旧清单");
+        JSONObject withSize = new JSONObject(release(TAG, false, false, "null", array(asset(APK, URL))));
+        withSize.getJSONArray("assets").getJSONObject(0).put("size", 170000);
+        assertEquals(170000L, ReleaseInfo.parse(withSize.toString(), REPO).apkSize, "下载进度使用清单大小");
     }
 
     private static void acceptsMissingFlagsAndEmptyBody() throws Exception {
